@@ -12,10 +12,10 @@
   "dependencies": {
     "@better-auth/prisma-adapter": "^1.7.8",
     "@prisma/adapter-pg": "^7.10.0",
-    "@prisma/client": "^7.10.0",
+    "@prisma/client": "^7.10.1",
     "better-auth": "^1.7.8",
     "dotenv": "^18.0.8",
-    "next": "16.3.6",
+    "next": "^16.4.2",
     "pg": "^8.23.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
@@ -27,8 +27,8 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "eslint": "^9.0.0",
-    "eslint-config-next": "16.3.6",
-    "prisma": "^7.10.0",
+    "eslint-config-next": "^16.4.2",
+    "prisma": "^7.10.1",
     "typescript": "^5.9.0"
   }
 }
