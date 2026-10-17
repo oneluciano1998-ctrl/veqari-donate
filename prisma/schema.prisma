@@ -1,4 +1,3 @@
-
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -6,6 +5,47 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  EXPIRED
+  CANCELLED
+  REFUND_PENDING
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  VERIFYING
+  PAID
+  FAILED
+  EXPIRED
+  REJECTED
+  REFUND_PENDING
+  REFUNDED
+}
+
+enum BillingDocumentType {
+  NONE
+  RECEIPT
+  TAX_INVOICE
+  WITHHOLDING_TAX
+}
+
+enum BillingDocumentStatus {
+  REQUESTED
+  PENDING_REVIEW
+  ISSUED
+  REJECTED
+  CANCELLED
+}
+
+enum EmailDeliveryStatus {
+  PENDING
+  SENT
+  FAILED
 }
 
 model User {
@@ -21,6 +61,11 @@ model User {
 
   sessions Session[]
   accounts Account[]
+
+  orders                  Order[]
+  billingDocumentRequests BillingDocumentRequest[]
+  billingDocuments        BillingDocument[]
+  emailDeliveryLogs       EmailDeliveryLog[]
 
   @@map("user")
 }
@@ -63,13 +108,165 @@ model Account {
 }
 
 model Verification {
-  id         String   @id
+  id         String    @id
   identifier String
   value      String
   expiresAt  DateTime
   createdAt  DateTime? @default(now())
-  updatedAt  DateTime? @updatedAt
+  updatedAt  DateTime?
 
   @@index([identifier])
   @@map("verification")
+}
+
+model Plan {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  description String?
+  price       Int
+  currency    String   @default("THB")
+  interval    String   @default("MONTH")
+  isActive    Boolean  @default(true)
+  features    Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  orders Order[]
+
+  @@index([isActive])
+  @@map("plans")
+}
+
+model Order {
+  id          String      @id @default(cuid())
+  orderNumber String      @unique
+  userId      String
+  planId      String
+  planName    String
+  amount      Int
+  currency    String      @default("THB")
+  status      OrderStatus @default(PENDING)
+  expiresAt   DateTime
+  paidAt      DateTime?
+  cancelledAt DateTime?
+  metadata    Json?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  user                   User                   @relation(fields: [userId], references: [id], onDelete: Restrict)
+  plan                   Plan                   @relation(fields: [planId], references: [id], onDelete: Restrict)
+  payments               Payment[]
+  billingDocumentRequest BillingDocumentRequest?
+  billingDocument        BillingDocument?
+  emailDeliveryLogs      EmailDeliveryLog[]
+
+  @@index([userId, createdAt])
+  @@index([status, expiresAt])
+  @@map("orders")
+}
+
+model Payment {
+  id                    String        @id @default(cuid())
+  orderId               String
+  provider              String        @default("SLIP2GO")
+  status                PaymentStatus @default(PENDING)
+  amount                Int
+  currency              String        @default("THB")
+  qrPayload             String?       @db.Text
+  qrImageData           String?       @db.Text
+  providerReference     String?
+  providerTransactionId String?
+  slipReference         String?
+  slipImageUrl          String?       @db.Text
+  receiverAccount       String?
+  receiverName          String?
+  verifiedAmount        Int?
+  verificationResponse  Json?
+  verificationError     String?       @db.Text
+  expiresAt             DateTime
+  verifiedAt            DateTime?
+  paidAt                DateTime?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, createdAt])
+  @@index([status, expiresAt])
+  @@unique([provider, providerTransactionId])
+  @@unique([provider, slipReference])
+  @@map("payments")
+}
+
+model BillingDocumentRequest {
+  id                  String                @id @default(cuid())
+  orderId             String                @unique
+  userId              String
+  documentType        BillingDocumentType
+  buyerName           String
+  buyerEmail          String
+  buyerAddress        String?               @db.Text
+  taxId               String?
+  branchCode          String?
+  withholdingTaxNotes String?                @db.Text
+  status              BillingDocumentStatus @default(REQUESTED)
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@map("billing_document_requests")
+}
+
+model BillingDocument {
+  id                String                @id @default(cuid())
+  orderId           String                @unique
+  userId            String
+  documentType      BillingDocumentType
+  documentNumber    String?               @unique
+  status            BillingDocumentStatus @default(REQUESTED)
+  fileUrl           String?               @db.Text
+  recipientEmail    String
+  issuedAt          DateTime?
+  emailSentAt       DateTime?
+  emailDeliveryLogs EmailDeliveryLog[]
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@map("billing_documents")
+}
+
+model EmailDeliveryLog {
+  id                String              @id @default(cuid())
+  userId            String?
+  orderId           String?
+  billingDocumentId String?
+  recipientEmail    String
+  subject           String
+  status            EmailDeliveryStatus @default(PENDING)
+  attemptCount      Int                 @default(0)
+  providerMessageId String?
+  lastError         String?             @db.Text
+  sentAt            DateTime?
+  nextRetryAt       DateTime?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  user            User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+  order           Order?           @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  billingDocument BillingDocument? @relation(fields: [billingDocumentId], references: [id], onDelete: SetNull)
+
+  @@index([status, nextRetryAt])
+  @@index([orderId, createdAt])
+  @@index([billingDocumentId])
+  @@map("email_delivery_logs")
 }

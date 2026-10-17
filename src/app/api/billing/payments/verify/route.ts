@@ -1,0 +1,380 @@
+
+import { NextResponse } from "next/server";
+import { headers } from "next/headers";
+import { Prisma } from "@/generated/prisma/client";
+
+import { auth } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
+const SLIP2GO_TIMEOUT_MS = 15_000;
+
+type VerifySlipBody = {
+  paymentId?: unknown;
+  qrCode?: unknown;
+};
+
+type Slip2GoResponse = {
+  code?: unknown;
+  message?: unknown;
+  data?: {
+    referenceId?: unknown;
+    transRef?: unknown;
+    amount?: unknown;
+  };
+};
+
+function jsonError(message: string, status: number) {
+  return NextResponse.json(
+    { success: false, error: message },
+    { status, headers: NO_STORE_HEADERS },
+  );
+}
+
+function getSlip2GoBaseUrl(): string | null {
+  const value = process.env.SLIP2GO_API_BASE_URL?.trim();
+  if (!value) return null;
+
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    ) {
+      return null;
+    }
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const session = await auth.api.getSession({
+      headers: await headers(),
+    });
+
+    if (!session?.user?.id) {
+      return jsonError("กรุณาเข้าสู่ระบบก่อนตรวจสอบสลิป", 401);
+    }
+
+    let body: VerifySlipBody;
+    try {
+      const parsed: unknown = await request.json();
+      if (typeof parsed !== "object" || parsed === null) {
+        return jsonError("รูปแบบข้อมูลไม่ถูกต้อง", 400);
+      }
+      body = parsed as VerifySlipBody;
+    } catch {
+      return jsonError("รูปแบบข้อมูลไม่ถูกต้อง", 400);
+    }
+
+    if (
+      typeof body.paymentId !== "string" ||
+      !body.paymentId.trim() ||
+      body.paymentId.length > 100
+    ) {
+      return jsonError("รหัสการชำระเงินไม่ถูกต้อง", 400);
+    }
+
+    if (
+      typeof body.qrCode !== "string" ||
+      !body.qrCode.trim() ||
+      body.qrCode.length > 4096
+    ) {
+      return jsonError("กรุณาส่ง QR Code จากสลิปที่ถูกต้อง", 400);
+    }
+
+    const payment = await prisma.payment.findFirst({
+      where: {
+        id: body.paymentId.trim(),
+        order: { userId: session.user.id },
+      },
+      select: {
+        id: true,
+        orderId: true,
+        provider: true,
+        status: true,
+        amount: true,
+        currency: true,
+        expiresAt: true,
+        order: {
+          select: {
+            status: true,
+            amount: true,
+            currency: true,
+            expiresAt: true,
+          },
+        },
+      },
+    });
+
+    if (!payment) {
+      return jsonError("ไม่พบรายการชำระเงิน", 404);
+    }
+
+    if (payment.status === "PAID" && payment.order.status === "PAID") {
+      return NextResponse.json(
+        {
+          success: true,
+          message: "รายการนี้ได้รับการยืนยันแล้ว",
+          data: {
+            paymentId: payment.id,
+            status: "PAID",
+            orderStatus: "PAID",
+          },
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
+
+    if (
+      payment.status !== "PENDING" ||
+      payment.order.status !== "PENDING"
+    ) {
+      return jsonError(
+        "รายการนี้ไม่อยู่ในสถานะที่ตรวจสอบการชำระเงินได้",
+        409,
+      );
+    }
+
+    const now = new Date();
+    if (payment.expiresAt <= now || payment.order.expiresAt <= now) {
+      return jsonError(
+        "รายการหมดอายุแล้ว กรุณาติดต่อผู้ดูแลหากโอนเงินไปแล้ว",
+        410,
+      );
+    }
+
+    if (
+      payment.provider !== "SLIP2GO" ||
+      payment.currency !== "THB" ||
+      payment.order.currency !== "THB" ||
+      !Number.isSafeInteger(payment.amount) ||
+      payment.amount <= 0 ||
+      payment.amount !== payment.order.amount
+    ) {
+      return jsonError("ข้อมูลการชำระเงินไม่ถูกต้อง", 400);
+    }
+
+    const apiSecret = process.env.SLIP2GO_API_SECRET?.trim();
+    const baseUrl = getSlip2GoBaseUrl();
+    const promptPayCode = process.env.PROMPTPAY_CODE?.trim();
+    const receiverAccountType =
+      process.env.SLIP2GO_RECEIVER_ACCOUNT_TYPE?.trim();
+
+    if (
+      !apiSecret ||
+      !baseUrl ||
+      !promptPayCode ||
+      !["02001", "02003", "02004"].includes(receiverAccountType ?? "")
+    ) {
+      console.error("Slip2Go verification configuration is incomplete.");
+      return jsonError("ระบบตรวจสอบสลิปยังตั้งค่าไม่ครบ", 503);
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(
+      () => controller.abort(),
+      SLIP2GO_TIMEOUT_MS,
+    );
+
+    let providerResponse: Response;
+    try {
+      providerResponse = await fetch(
+        `${baseUrl}/api/verify-slip/qr-code/info`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: apiSecret,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            payload: {
+              qrCode: body.qrCode.trim(),
+              checkCondition: {
+                checkDuplicate: true,
+                checkReceiver: [
+                  {
+                    accountType: receiverAccountType,
+                    accountNumber: promptPayCode,
+                  },
+                ],
+                checkAmount: {
+                  type: "eq",
+                  amount: payment.amount.toFixed(2),
+                },
+              },
+            },
+          }),
+          cache: "no-store",
+          signal: controller.signal,
+        },
+      );
+    } catch (error) {
+      console.error(
+        "Slip2Go verification request failed:",
+        error instanceof Error ? error.name : "Unknown error",
+      );
+      return jsonError("ไม่สามารถติดต่อระบบตรวจสอบสลิปได้", 502);
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    if (!providerResponse.ok) {
+      console.error(
+        "Slip2Go verification returned HTTP",
+        providerResponse.status,
+      );
+      return jsonError("ผู้ให้บริการตรวจสอบสลิปไม่สำเร็จ", 502);
+    }
+
+    let result: Slip2GoResponse;
+    try {
+      result = (await providerResponse.json()) as Slip2GoResponse;
+    } catch {
+      return jsonError("ได้รับข้อมูลตอบกลับไม่ถูกต้อง", 502);
+    }
+
+    if (result.code !== "200000") {
+      if (result.code === "200501") {
+        return jsonError("สลิปนี้ถูกใช้ไปแล้ว", 409);
+      }
+      if (result.code === "200401") {
+        return jsonError("บัญชีผู้รับในสลิปไม่ตรงกัน", 422);
+      }
+      if (result.code === "200402") {
+        return jsonError("ยอดเงินในสลิปไม่ตรงกับคำสั่งซื้อ", 422);
+      }
+      return jsonError("ไม่สามารถยืนยันสลิปได้", 422);
+    }
+
+    const referenceId = result.data?.referenceId;
+    const transRef = result.data?.transRef;
+    const verifiedAmount = result.data?.amount;
+
+    if (
+      typeof referenceId !== "string" ||
+      !referenceId.trim() ||
+      typeof transRef !== "string" ||
+      !transRef.trim() ||
+      typeof verifiedAmount !== "number" ||
+      !Number.isFinite(verifiedAmount) ||
+      verifiedAmount !== payment.amount
+    ) {
+      console.error("Slip2Go returned incomplete or mismatched slip data.");
+      return jsonError("ข้อมูลสลิปที่ตรวจสอบได้ไม่ถูกต้อง", 422);
+    }
+
+    const verifiedAt = new Date();
+
+    try {
+      await prisma.$transaction(async (tx) => {
+        const updatedPayment = await tx.payment.updateMany({
+          where: {
+            id: payment.id,
+            orderId: payment.orderId,
+            status: "PENDING",
+            amount: payment.amount,
+            currency: "THB",
+            expiresAt: { gt: verifiedAt },
+            order: {
+              status: "PENDING",
+              expiresAt: { gt: verifiedAt },
+            },
+          },
+          data: {
+            status: "PAID",
+            providerTransactionId: transRef,
+            slipReference: referenceId,
+            // Slip2Go returns amount in THB; keep the same unit as Payment.amount.
+            verifiedAmount,
+            verificationResponse:
+              JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
+            verifiedAt,
+            paidAt: verifiedAt,
+          },
+        });
+
+        if (updatedPayment.count !== 1) {
+          throw new Error("PAYMENT_OR_ORDER_NO_LONGER_PENDING");
+        }
+
+        const updatedOrder = await tx.order.updateMany({
+          where: {
+            id: payment.orderId,
+            status: "PENDING",
+            amount: payment.amount,
+            currency: "THB",
+            expiresAt: { gt: verifiedAt },
+          },
+          data: {
+            status: "PAID",
+            paidAt: verifiedAt,
+          },
+        });
+
+        if (updatedOrder.count !== 1) {
+          throw new Error("ORDER_ALREADY_PROCESSED");
+        }
+      });
+    } catch (error: unknown) {
+      if (
+        error instanceof Error &&
+        error.message === "PAYMENT_OR_ORDER_NO_LONGER_PENDING"
+      ) {
+        return jsonError(
+          "รายการหมดอายุหรือถูกดำเนินการแล้ว กรุณาติดต่อผู้ดูแลหากโอนเงินแล้ว",
+          409,
+        );
+      }
+
+      if (
+        error instanceof Error &&
+        error.message === "ORDER_ALREADY_PROCESSED"
+      ) {
+        return jsonError(
+          "คำสั่งซื้อถูกดำเนินการแล้ว กรุณาตรวจสอบสถานะ",
+          409,
+        );
+      }
+
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2002"
+      ) {
+        return jsonError("สลิปนี้ถูกบันทึกในระบบแล้ว", 409);
+      }
+
+      throw error;
+    }
+
+    return NextResponse.json(
+      {
+        success: true,
+        message: "ตรวจสอบและยืนยันการชำระเงินสำเร็จ",
+        data: {
+          paymentId: payment.id,
+          orderId: payment.orderId,
+          status: "PAID",
+          orderStatus: "PAID",
+          amount: payment.amount,
+          currency: payment.currency,
+          verifiedAt,
+        },
+      },
+      { headers: NO_STORE_HEADERS },
+    );
+  } catch (error: unknown) {
+    console.error("Failed to verify billing slip:", error);
+    return jsonError("ไม่สามารถยืนยันการชำระเงินได้ในขณะนี้", 500);
+  }
+}
