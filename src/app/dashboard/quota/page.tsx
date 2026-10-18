@@ -137,7 +137,11 @@ export default function QuotaPage() {
   }, []);
 
   useEffect(() => {
-    void loadQuota();
+    const timer = setTimeout(() => {
+      void loadQuota();
+    }, 0);
+
+    return () => clearTimeout(timer);
   }, [loadQuota]);
 
   const monthlyPercent =
