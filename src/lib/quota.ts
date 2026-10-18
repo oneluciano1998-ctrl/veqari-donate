@@ -414,6 +414,13 @@ export class InsufficientQuotaError extends Error {
   }
 }
 
+export class QuotaIdempotencyConflictError extends Error {
+  constructor(message = "Idempotency key was already used for a different or inconsistent quota request.") {
+    super(message);
+    this.name = "QuotaIdempotencyConflictError";
+  }
+}
+
 export async function consumeQuota(
   userId: string,
   idempotencyKey: string,
@@ -433,6 +440,11 @@ export async function consumeQuota(
   const now = new Date();
 
   return prisma.$transaction(async (tx) => {
+    // Acquire the user's quota-state lock before inserting any row that has a
+    // foreign key to the user. This keeps the lock order consistent with
+    // grantPaidOrderEntitlement() and avoids FK-lock / FOR UPDATE deadlocks.
+    await lockUserQuotaState(tx, userId);
+
     const inserted = await tx.quotaOperation.createMany({
       data: [
         {
@@ -442,6 +454,7 @@ export async function consumeQuota(
           status: "COMPLETED",
           referenceType: "QUOTA_CONSUMPTION",
           referenceId: idempotencyKey,
+          metadata: { requestedAmount: amount },
           createdAt: now,
           updatedAt: now,
         },
@@ -454,21 +467,61 @@ export async function consumeQuota(
         where: { idempotencyKey: operationKey },
         select: {
           id: true,
+          userId: true,
+          type: true,
+          status: true,
+          metadata: true,
           ledgerEntries: {
-            select: { amount: true },
+            select: { amount: true, type: true },
           },
         },
       });
 
+      if (
+        !existing ||
+        existing.userId !== userId ||
+        existing.type !== "CONSUME" ||
+        existing.status !== "COMPLETED"
+      ) {
+        throw new QuotaIdempotencyConflictError();
+      }
+
+      const metadata = existing.metadata;
+      const metadataRecord =
+        metadata && typeof metadata === "object" && !Array.isArray(metadata)
+          ? (metadata as Record<string, unknown>)
+          : null;
+      const storedAmount =
+        metadataRecord && typeof metadataRecord.requestedAmount === "number"
+          ? metadataRecord.requestedAmount
+          : null;
+      const ledgerAmounts = existing.ledgerEntries.map((entry) => entry.amount);
+      const ledgerIsValid =
+        existing.ledgerEntries.length > 0 &&
+        existing.ledgerEntries.every(
+          (entry) => entry.type === "CONSUME" && Number.isSafeInteger(entry.amount) && entry.amount < 0,
+        );
+      const consumedFromLedger = ledgerAmounts.reduce(
+        (total, ledgerAmount) => total + Math.abs(ledgerAmount),
+        0,
+      );
+
+      // Older operations may not have requestedAmount metadata. For those rows,
+      // the ledger is the source of truth, but an absent or inconsistent ledger
+      // must never be reported as a successful duplicate.
+      if (
+        (storedAmount !== null && storedAmount !== amount) ||
+        !ledgerIsValid ||
+        !Number.isSafeInteger(consumedFromLedger) ||
+        consumedFromLedger !== amount
+      ) {
+        throw new QuotaIdempotencyConflictError();
+      }
+
       return {
         success: true as const,
         duplicate: true,
-        consumed: Math.abs(
-          (existing?.ledgerEntries ?? []).reduce(
-            (total, entry) => total + entry.amount,
-            0,
-          ),
-        ),
+        consumed: consumedFromLedger,
       };
     }
 
@@ -538,6 +591,10 @@ export async function consumeQuota(
       });
 
       remainingToConsume -= take;
+    }
+
+    if (remainingToConsume !== 0) {
+      throw new Error("Quota consumption could not be fully allocated.");
     }
 
     return {
