@@ -48,6 +48,44 @@ enum EmailDeliveryStatus {
   FAILED
 }
 
+enum ProductType {
+  SUBSCRIPTION
+  QUOTA_PACK
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  EXPIRED
+  CANCELLED
+  REFUNDED
+}
+
+enum QuotaBucketType {
+  MONTHLY
+  PURCHASED
+}
+
+enum QuotaOperationType {
+  GRANT
+  CONSUME
+  REFUND
+  ADJUSTMENT
+  RESET
+}
+
+enum QuotaOperationStatus {
+  COMPLETED
+  FAILED
+}
+
+enum QuotaLedgerType {
+  GRANT
+  CONSUME
+  REFUND
+  ADJUSTMENT
+  EXPIRE
+}
+
 model User {
   id              String    @id
   name            String
@@ -66,6 +104,10 @@ model User {
   billingDocumentRequests BillingDocumentRequest[]
   billingDocuments        BillingDocument[]
   emailDeliveryLogs       EmailDeliveryLog[]
+  subscriptions           Subscription[]
+  quotaBuckets            QuotaBucket[]
+  quotaOperations         QuotaOperation[]
+  quotaLedgerEntries      QuotaLedger[]
 
   @@map("user")
 }
@@ -126,13 +168,18 @@ model Plan {
   description String?
   price       Int
   currency    String   @default("THB")
-  interval    String   @default("MONTH")
-  isActive    Boolean  @default(true)
-  features    Json?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  interval          String      @default("MONTH")
+  isActive          Boolean     @default(true)
+  features          Json?
+  productType       ProductType @default(SUBSCRIPTION)
+  monthlyQuota      Int         @default(0)
+  quotaAmount       Int         @default(0)
+  durationMonths    Int         @default(1)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
 
-  orders Order[]
+  orders        Order[]
+  subscriptions Subscription[]
 
   @@index([isActive])
   @@map("plans")
@@ -144,19 +191,25 @@ model Order {
   userId      String
   planId      String
   planName    String
-  amount      Int
-  currency    String      @default("THB")
-  status      OrderStatus @default(PENDING)
-  expiresAt   DateTime
-  paidAt      DateTime?
-  cancelledAt DateTime?
-  metadata    Json?
-  createdAt   DateTime    @default(now())
-  updatedAt   DateTime    @updatedAt
+  amount                 Int
+  currency               String      @default("THB")
+  status                 OrderStatus @default(PENDING)
+  expiresAt              DateTime
+  paidAt                 DateTime?
+  cancelledAt            DateTime?
+  metadata               Json?
+  productType            ProductType @default(SUBSCRIPTION)
+  monthlyQuotaSnapshot   Int         @default(0)
+  quotaAmountSnapshot    Int         @default(0)
+  durationMonthsSnapshot Int         @default(1)
+  createdAt              DateTime    @default(now())
+  updatedAt              DateTime    @updatedAt
 
   user                   User                   @relation(fields: [userId], references: [id], onDelete: Restrict)
   plan                   Plan                   @relation(fields: [planId], references: [id], onDelete: Restrict)
   payments               Payment[]
+  subscription           Subscription?
+  quotaBuckets           QuotaBucket[]
   billingDocumentRequest BillingDocumentRequest?
   billingDocument        BillingDocument?
   emailDeliveryLogs      EmailDeliveryLog[]
@@ -269,4 +322,94 @@ model EmailDeliveryLog {
   @@index([orderId, createdAt])
   @@index([billingDocumentId])
   @@map("email_delivery_logs")
+}
+
+model Subscription {
+  id            String             @id @default(cuid())
+  userId        String
+  planId        String
+  sourceOrderId String             @unique
+  status        SubscriptionStatus @default(ACTIVE)
+  startsAt      DateTime
+  endsAt        DateTime
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  plan        Plan         @relation(fields: [planId], references: [id], onDelete: Restrict)
+  sourceOrder Order        @relation(fields: [sourceOrderId], references: [id], onDelete: Restrict)
+  quotaBuckets QuotaBucket[]
+
+  @@index([userId, status, endsAt])
+  @@index([planId])
+  @@map("subscriptions")
+}
+
+model QuotaBucket {
+  id             String          @id @default(cuid())
+  userId         String
+  subscriptionId String?
+  sourceOrderId  String?
+  type           QuotaBucketType
+  grantKey       String          @unique
+  periodKey      String?
+  grantedAmount  Int
+  usedAmount     Int             @default(0)
+  startsAt       DateTime
+  expiresAt      DateTime?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  user           User            @relation(fields: [userId], references: [id], onDelete: Restrict)
+  subscription   Subscription?   @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  sourceOrder    Order?          @relation(fields: [sourceOrderId], references: [id], onDelete: Restrict)
+  ledgerEntries  QuotaLedger[]
+
+  @@index([userId, type, expiresAt])
+  @@index([subscriptionId])
+  @@index([sourceOrderId])
+  @@map("quota_buckets")
+}
+
+model QuotaOperation {
+  id             String                @id @default(cuid())
+  userId         String
+  idempotencyKey String                @unique
+  type           QuotaOperationType
+  status         QuotaOperationStatus  @default(COMPLETED)
+  referenceType  String?
+  referenceId    String?
+  metadata       Json?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  user          User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  ledgerEntries QuotaLedger[]
+
+  @@index([userId, createdAt])
+  @@index([referenceType, referenceId])
+  @@map("quota_operations")
+}
+
+model QuotaLedger {
+  id            String         @id @default(cuid())
+  userId        String
+  bucketId      String
+  operationId   String
+  type          QuotaLedgerType
+  amount        Int
+  balanceAfter  Int
+  referenceType String?
+  referenceId   String?
+  createdAt     DateTime       @default(now())
+
+  user      User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  bucket    QuotaBucket    @relation(fields: [bucketId], references: [id], onDelete: Restrict)
+  operation QuotaOperation @relation(fields: [operationId], references: [id], onDelete: Restrict)
+
+  @@unique([operationId, bucketId, type])
+  @@index([userId, createdAt])
+  @@index([bucketId, createdAt])
+  @@index([referenceType, referenceId])
+  @@map("quota_ledger")
 }

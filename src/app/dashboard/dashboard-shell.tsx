@@ -65,6 +65,13 @@ const navigation = [
     enabled: true,
   },
   {
+    label: "โควตาของฉัน",
+    description: "Quota Usage",
+    href: "/dashboard/quota",
+    icon: "◌",
+    enabled: true,
+  },
+  {
     label: "ตั้งค่า",
     description: "Account Settings",
     href: "/dashboard/settings",
@@ -82,6 +89,7 @@ function getBreadcrumb(pathname: string) {
   if (pathname === "/dashboard/donors") return "Donor Records";
   if (pathname.startsWith("/dashboard/inbox")) return "Donation Inbox";
   if (pathname.startsWith("/dashboard/billing")) return "Plans & Billing";
+  if (pathname.startsWith("/dashboard/quota")) return "Quota Usage";
   if (pathname.startsWith("/dashboard/settings")) return "Account Settings";
   if (pathname === "/dashboard/widgets") return "OBS Widgets";
   if (pathname.startsWith("/dashboard/widgets/")) {

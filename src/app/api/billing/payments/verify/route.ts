@@ -5,6 +5,7 @@ import { Prisma } from "@/generated/prisma/client";
 
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { grantPaidOrderEntitlement } from "@/lib/quota";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -105,12 +106,20 @@ export async function POST(request: Request) {
         amount: true,
         currency: true,
         expiresAt: true,
+        paidAt: true,
         order: {
           select: {
+            userId: true,
+            planId: true,
             status: true,
             amount: true,
             currency: true,
             expiresAt: true,
+            paidAt: true,
+            productType: true,
+            monthlyQuotaSnapshot: true,
+            quotaAmountSnapshot: true,
+            durationMonthsSnapshot: true,
           },
         },
       },
@@ -121,6 +130,8 @@ export async function POST(request: Request) {
     }
 
     if (payment.status === "PAID" && payment.order.status === "PAID") {
+      // Entitlement creation is committed atomically with the first PAID transition.
+      // Repeated verification returns the existing result without granting again.
       return NextResponse.json(
         {
           success: true,
@@ -325,6 +336,20 @@ export async function POST(request: Request) {
         if (updatedOrder.count !== 1) {
           throw new Error("ORDER_ALREADY_PROCESSED");
         }
+
+        await grantPaidOrderEntitlement(
+          tx,
+          {
+            id: payment.orderId,
+            userId: payment.order.userId,
+            planId: payment.order.planId,
+            productType: payment.order.productType,
+            monthlyQuotaSnapshot: payment.order.monthlyQuotaSnapshot,
+            quotaAmountSnapshot: payment.order.quotaAmountSnapshot,
+            durationMonthsSnapshot: payment.order.durationMonthsSnapshot,
+          },
+          verifiedAt,
+        );
       });
     } catch (error: unknown) {
       if (

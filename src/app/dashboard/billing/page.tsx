@@ -2,9 +2,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Image from "next/image";
 import "./billing.css";
 
-type BillingTab = "plans" | "orders" | "invoices";
+type BillingTab = "plans" | "quota-packs" | "orders" | "invoices";
 type StatusFilter = "all" | "PAID" | "PENDING" | "CANCELLED" | "EXPIRED";
 
 type Plan = {
@@ -16,6 +17,10 @@ type Plan = {
   currency: string;
   interval: string;
   features: unknown;
+  productType?: "SUBSCRIPTION" | "QUOTA_PACK";
+  monthlyQuota?: number;
+  quotaAmount?: number;
+  durationMonths?: number;
 };
 
 type Payment = {
@@ -42,6 +47,22 @@ type Order = {
   payment: Payment | null;
 };
 
+type PaymentCheckout = {
+  paymentId: string;
+  orderId: string;
+  amount: number;
+  currency: string;
+  qrImageUrl: string;
+  receiverName: string | null;
+  expiresAt: string;
+};
+
+type BarcodeDetectorResult = { rawValue: string };
+type BarcodeDetectorLike = {
+  detect(source: ImageBitmap): Promise<BarcodeDetectorResult[]>;
+};
+type BarcodeDetectorConstructor = new (options: { formats: string[] }) => BarcodeDetectorLike;
+
 type ApiResponse<T> = {
   success: boolean;
   data?: T;
@@ -54,6 +75,10 @@ function formatCurrency(amount: number, currency = "THB") {
     currency,
     maximumFractionDigits: 2,
   }).format(amount);
+}
+
+function formatNumberForQuota(value: number) {
+  return new Intl.NumberFormat("th-TH").format(value);
 }
 
 function formatDate(date: string) {
@@ -131,13 +156,22 @@ export default function BillingPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 
   const [plans, setPlans] = useState<Plan[]>([]);
+  const [quotaPacks, setQuotaPacks] = useState<Plan[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [checkout, setCheckout] = useState<PaymentCheckout | null>(null);
+  const [slipFile, setSlipFile] = useState<File | null>(null);
+  const [verifyingSlip, setVerifyingSlip] = useState(false);
+  const [paymentError, setPaymentError] = useState("");
+  const [paymentMessage, setPaymentMessage] = useState("");
 
   const [plansLoading, setPlansLoading] = useState(true);
+  const [quotaPacksLoading, setQuotaPacksLoading] = useState(false);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [creatingPlanCode, setCreatingPlanCode] = useState<string | null>(null);
+  const [openingPaymentFor, setOpeningPaymentFor] = useState<string | null>(null);
 
   const [plansError, setPlansError] = useState("");
+  const [quotaPacksError, setQuotaPacksError] = useState("");
   const [ordersError, setOrdersError] = useState("");
   const [actionMessage, setActionMessage] = useState("");
 
@@ -166,6 +200,33 @@ export default function BillingPage() {
       );
     } finally {
       setPlansLoading(false);
+    }
+  }, []);
+
+  const loadQuotaPacks = useCallback(async () => {
+    setQuotaPacksLoading(true);
+    setQuotaPacksError("");
+
+    try {
+      const response = await fetch("/api/billing/quota-packs", {
+        method: "GET",
+        cache: "no-store",
+      });
+      const result = (await response.json()) as ApiResponse<Plan[]>;
+
+      if (!response.ok || !result.success || !Array.isArray(result.data)) {
+        throw new Error(result.error || "ไม่สามารถโหลดแพ็กเกจโควตาได้");
+      }
+
+      setQuotaPacks(result.data);
+    } catch (error: unknown) {
+      setQuotaPacksError(
+        error instanceof Error
+          ? error.message
+          : "เกิดข้อผิดพลาดขณะโหลดแพ็กเกจโควตา",
+      );
+    } finally {
+      setQuotaPacksLoading(false);
     }
   }, []);
 
@@ -203,8 +264,24 @@ export default function BillingPage() {
       void loadPlans();
     }, 0);
 
+    if (window.location.search.includes("tab=quota-packs")) {
+      setActiveTab("quota-packs");
+    }
+
     return () => clearTimeout(timer);
   }, [loadPlans]);
+
+  useEffect(() => {
+    if (activeTab !== "quota-packs") {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      void loadQuotaPacks();
+    }, 0);
+
+    return () => clearTimeout(timer);
+  }, [activeTab, loadQuotaPacks]);
 
   useEffect(() => {
     if (activeTab !== "orders") {
@@ -225,7 +302,7 @@ export default function BillingPage() {
 
     if (plan.price <= 0) {
       setActionMessage(
-        "แพ็กเกจนี้ไม่มีค่าใช้จ่าย ไม่จำเป็นต้องสร้างคำสั่งซื้อ",
+        "แพ็กเกจ FREE พร้อมใช้งานโดยไม่ต้องชำระเงินหรือสร้างคำสั่งซื้อ",
       );
       return;
     }
@@ -261,12 +338,36 @@ export default function BillingPage() {
         throw new Error(result.error || "ไม่สามารถสร้างคำสั่งซื้อได้");
       }
 
+      const paymentResponse = await fetch("/api/billing/payments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId: result.data.id }),
+      });
+      const paymentResult =
+        (await paymentResponse.json()) as ApiResponse<PaymentCheckout>;
+
+      if (
+        !paymentResponse.ok ||
+        !paymentResult.success ||
+        !paymentResult.data
+      ) {
+        await loadOrders();
+        setActiveTab("orders");
+        throw new Error(
+          paymentResult.error ||
+            "สร้างคำสั่งซื้อแล้ว แต่ไม่สามารถสร้าง QR ชำระเงินได้ กรุณาเปิดรายการอีกครั้งหรือติดต่อผู้ดูแล",
+        );
+      }
+
+      setCheckout(paymentResult.data);
+      setSlipFile(null);
+      setPaymentError("");
+      setPaymentMessage("");
       setActionMessage(
-        `สร้างคำสั่งซื้อ ${result.data.orderNumber} แล้ว กรุณาตรวจสอบรายการในประวัติคำสั่งซื้อ`,
+        `สร้างคำสั่งซื้อ ${result.data.orderNumber} แล้ว กรุณาชำระเงินผ่าน QR Code`,
       );
 
       await loadOrders();
-      setActiveTab("orders");
     } catch (error: unknown) {
       setActionMessage(
         error instanceof Error
@@ -275,6 +376,122 @@ export default function BillingPage() {
       );
     } finally {
       setCreatingPlanCode(null);
+    }
+  };
+
+  const openOrderPayment = async (order: Order) => {
+    if (order.status.toUpperCase() !== "PENDING" || openingPaymentFor) return;
+
+    setOpeningPaymentFor(order.id);
+    setActionMessage("");
+    setPaymentError("");
+
+    try {
+      const response = await fetch("/api/billing/payments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId: order.id }),
+      });
+      const result =
+        (await response.json()) as ApiResponse<PaymentCheckout>;
+
+      if (!response.ok || !result.success || !result.data) {
+        throw new Error(result.error || "ไม่สามารถเปิด QR ชำระเงินได้");
+      }
+
+      setCheckout(result.data);
+      setSlipFile(null);
+      setPaymentMessage("");
+    } catch (error: unknown) {
+      setActionMessage(
+        error instanceof Error
+          ? error.message
+          : "ไม่สามารถเปิด QR ชำระเงินได้",
+      );
+    } finally {
+      setOpeningPaymentFor(null);
+    }
+  };
+
+  const closeCheckout = () => {
+    setCheckout(null);
+    setSlipFile(null);
+    setPaymentError("");
+    setPaymentMessage("");
+  };
+
+  const verifyUploadedSlip = async () => {
+    if (!checkout || !slipFile || verifyingSlip) return;
+
+    if (slipFile.size > 10 * 1024 * 1024) {
+      setPaymentError("ไฟล์สลิปต้องมีขนาดไม่เกิน 10 MB");
+      return;
+    }
+
+    const Detector = (
+      window as unknown as { BarcodeDetector?: BarcodeDetectorConstructor }
+    ).BarcodeDetector;
+
+    if (!Detector || typeof createImageBitmap !== "function") {
+      setPaymentError(
+        "เบราว์เซอร์นี้ยังไม่รองรับการอ่าน QR จากรูปภาพ กรุณาใช้ Chrome เวอร์ชันล่าสุด",
+      );
+      return;
+    }
+
+    setVerifyingSlip(true);
+    setPaymentError("");
+    setPaymentMessage("");
+
+    let bitmap: ImageBitmap | null = null;
+
+    try {
+      bitmap = await createImageBitmap(slipFile);
+      const detector = new Detector({ formats: ["qr_code"] });
+      const codes = await detector.detect(bitmap);
+      const qrCode = codes.find((code) => code.rawValue.trim())?.rawValue;
+
+      if (!qrCode) {
+        throw new Error(
+          "ไม่พบ QR Code ในรูปสลิป กรุณาเลือกภาพสลิปที่เห็น QR Code ชัดเจน",
+        );
+      }
+
+      const response = await fetch("/api/billing/payments/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          paymentId: checkout.paymentId,
+          qrCode,
+        }),
+      });
+      const result = (await response.json()) as ApiResponse<{
+        status: string;
+        orderStatus: string;
+      }>;
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "ไม่สามารถยืนยันสลิปได้");
+      }
+
+      setPaymentMessage("ตรวจสอบและยืนยันการชำระเงินสำเร็จแล้ว");
+      setActionMessage("ชำระเงินสำเร็จ ระบบกำลังอัปเดตสถานะคำสั่งซื้อ");
+      await loadOrders();
+      setActiveTab("orders");
+      setTimeout(() => {
+        setCheckout(null);
+        setSlipFile(null);
+        setPaymentMessage("");
+      }, 1800);
+    } catch (error: unknown) {
+      setPaymentError(
+        error instanceof Error
+          ? error.message
+          : "เกิดข้อผิดพลาดขณะตรวจสอบสลิป",
+      );
+    } finally {
+      bitmap?.close();
+      setVerifyingSlip(false);
     }
   };
 
@@ -319,11 +536,11 @@ export default function BillingPage() {
         <span className="vq-billing-notice-icon">i</span>
 
         <div>
-          <strong>ระบบชำระเงินยังอยู่ระหว่างพัฒนา</strong>
+          <strong>โปรดทดสอบการชำระเงินก่อนเปิดรับเงินจริง</strong>
           <p>
-            หน้านี้โหลดแพ็กเกจและประวัติคำสั่งซื้อจาก API
-            แล้ว แต่การชำระเงิน การตรวจสลิป
-            และเอกสารทางบัญชียังไม่พร้อมใช้งานจริง
+            หน้านี้เชื่อมการสร้าง QR และตรวจสอบสลิปผ่าน API แล้ว
+            แต่ต้องทดสอบกับการตั้งค่า Slip2Go และบัญชี PromptPay จริงก่อนเปิดใช้งานจริง
+            ส่วนเอกสารทางบัญชียังไม่ได้เชื่อมต่อ API
           </p>
         </div>
       </section>
@@ -371,6 +588,104 @@ export default function BillingPage() {
         </article>
       </section>
 
+      {checkout ? (
+        <div
+          className="vq-billing-checkout-overlay"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !verifyingSlip) {
+              closeCheckout();
+            }
+          }}
+        >
+          <section
+            className="vq-billing-checkout"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="vq-billing-checkout-title"
+          >
+            <button
+              type="button"
+              className="vq-billing-checkout-close"
+              aria-label="ปิดหน้าชำระเงิน"
+              onClick={closeCheckout}
+              disabled={verifyingSlip}
+            >
+              ×
+            </button>
+
+            <div className="vq-billing-checkout-eyebrow">SECURE CHECKOUT</div>
+            <h2 id="vq-billing-checkout-title">ชำระเงินผ่าน PromptPay</h2>
+            <p className="vq-billing-checkout-description">
+              สแกน QR Code ด้วยแอปธนาคาร แล้วอัปโหลดรูปสลิปเพื่อให้ระบบตรวจสอบ
+            </p>
+
+            <div className="vq-billing-checkout-qr">
+              <Image
+                src={checkout.qrImageUrl}
+                alt="QR Code สำหรับชำระเงิน"
+                width={280}
+                height={280}
+                unoptimized
+                priority
+              />
+            </div>
+
+            <div className="vq-billing-checkout-details">
+              <span>ยอดชำระ</span>
+              <strong>{formatCurrency(checkout.amount, checkout.currency)}</strong>
+              <span>บัญชีผู้รับ</span>
+              <strong>{checkout.receiverName || "PromptPay"}</strong>
+              <span>หมดอายุ</span>
+              <strong>{formatDate(checkout.expiresAt)}</strong>
+            </div>
+
+            <label className="vq-billing-slip-upload">
+              <span>อัปโหลดรูปสลิปหลังโอนเงิน</span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(event) => {
+                  setSlipFile(event.target.files?.[0] ?? null);
+                  setPaymentError("");
+                  setPaymentMessage("");
+                }}
+                disabled={verifyingSlip}
+              />
+              <small>
+                ระบบจะอ่าน QR จากภาพในเบราว์เซอร์ก่อนส่งข้อมูล QR ไปตรวจสอบ
+                รองรับ PNG, JPG และ WEBP ขนาดไม่เกิน 10 MB
+              </small>
+            </label>
+
+            {paymentError ? (
+              <p className="vq-billing-checkout-error" role="alert">
+                {paymentError}
+              </p>
+            ) : null}
+            {paymentMessage ? (
+              <p className="vq-billing-checkout-success" role="status">
+                {paymentMessage}
+              </p>
+            ) : null}
+
+            <button
+              type="button"
+              className="vq-billing-plan-button is-featured vq-billing-verify-button"
+              onClick={() => void verifyUploadedSlip()}
+              disabled={!slipFile || verifyingSlip}
+            >
+              {verifyingSlip ? "กำลังตรวจสอบสลิป..." : "ตรวจสอบสลิป"}
+            </button>
+
+            <small className="vq-billing-checkout-note">
+              อย่าปิดหน้านี้ก่อนอัปโหลดสลิป หากรายการหมดอายุหรือมีปัญหา
+              โปรดตรวจสอบประวัติคำสั่งซื้อก่อนชำระซ้ำ
+            </small>
+          </section>
+        </div>
+      ) : null}
+
       <section className="vq-billing-panel">
         <div
           className="vq-billing-tabs"
@@ -386,6 +701,17 @@ export default function BillingPage() {
           >
             <span>◇</span>
             แพ็กเกจ
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "quota-packs"}
+            className={activeTab === "quota-packs" ? "is-active" : ""}
+            onClick={() => setActiveTab("quota-packs")}
+          >
+            <span>＋</span>
+            โควตาเพิ่มเติม
           </button>
 
           <button
@@ -535,8 +861,101 @@ export default function BillingPage() {
 
                       <small className="vq-billing-plan-footnote">
                         {plan.price === 0
-                          ? "ยังไม่มีการสมัครแพ็กเกจฟรีอัตโนมัติ"
-                          : "การเลือกแพ็กเกจจะสร้าง Order เท่านั้น ยังไม่เรียกเก็บเงิน"}
+                          ? "แพ็กเกจ FREE พร้อมใช้งาน ไม่ต้องชำระเงิน"
+                          : "การเลือกแพ็กเกจจะสร้าง Order และ QR สำหรับชำระเงิน"}
+                      </small>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {activeTab === "quota-packs" ? (
+          <div className="vq-billing-plans">
+            <div className="vq-billing-section-heading">
+              <div>
+                <h2>ซื้อโควตาตรวจสลิปเพิ่มเติม</h2>
+                <p>
+                  โควตาที่ซื้อเพิ่มจะสะสมได้ ไม่มีวันหมดอายุ และจะถูกใช้หลังโควตารายเดือน
+                </p>
+              </div>
+            </div>
+
+            {quotaPacksLoading ? (
+              <div className="vq-billing-empty">กำลังโหลดแพ็กเกจโควตา...</div>
+            ) : quotaPacksError ? (
+              <div className="vq-billing-empty" role="alert">
+                <p>{quotaPacksError}</p>
+                <button
+                  type="button"
+                  className="vq-billing-plan-button"
+                  onClick={() => void loadQuotaPacks()}
+                >
+                  ลองโหลดอีกครั้ง
+                </button>
+              </div>
+            ) : quotaPacks.length === 0 ? (
+              <div className="vq-billing-empty">
+                ยังไม่มีแพ็กเกจโควตาที่เปิดให้บริการ
+              </div>
+            ) : (
+              <div className="vq-billing-plan-grid">
+                {quotaPacks.map((pack) => {
+                  const busy = creatingPlanCode === pack.code;
+                  const features = getPlanFeatures(pack.features);
+
+                  return (
+                    <article key={pack.id} className="vq-billing-plan-card">
+                      <div className="vq-billing-plan-title">
+                        <span className="vq-billing-plan-icon">＋</span>
+                        <h3>{pack.name}</h3>
+                      </div>
+
+                      <p className="vq-billing-plan-subtitle">
+                        {pack.description || "โควตาตรวจสลิปอัตโนมัติเพิ่มเติม"}
+                      </p>
+
+                      <div className="vq-billing-plan-price">
+                        <strong>{formatCurrency(pack.price, pack.currency)}</strong>
+                        <span>ซื้อครั้งเดียว</span>
+                      </div>
+
+                      <div className="vq-billing-plan-divider" />
+
+                      <p className="vq-billing-feature-heading">
+                        {formatCurrency(pack.price, pack.currency)} ต่อ {formatNumberForQuota(pack.quotaAmount ?? 0)} ครั้ง
+                      </p>
+
+                      <ul className="vq-billing-feature-list">
+                        <li>
+                          <span>✓</span>
+                          โควตา {formatNumberForQuota(pack.quotaAmount ?? 0)} ครั้ง
+                        </li>
+                        <li>
+                          <span>✓</span>
+                          ไม่มีวันหมดอายุ
+                        </li>
+                        {features.map((feature) => (
+                          <li key={feature}>
+                            <span>✓</span>
+                            {feature}
+                          </li>
+                        ))}
+                      </ul>
+
+                      <button
+                        type="button"
+                        className="vq-billing-plan-button"
+                        disabled={creatingPlanCode !== null}
+                        onClick={() => void createOrder(pack)}
+                      >
+                        {busy ? "กำลังสร้างคำสั่งซื้อ..." : "ซื้อโควตานี้"}
+                      </button>
+
+                      <small className="vq-billing-plan-footnote">
+                        การเลือกแพ็กเกจจะสร้าง Order เท่านั้น
                       </small>
                     </article>
                   );
@@ -598,6 +1017,7 @@ export default function BillingPage() {
                       <th>วันที่</th>
                       <th>ยอดรวม</th>
                       <th>สถานะ</th>
+                      <th>จัดการ</th>
                     </tr>
                   </thead>
 
@@ -626,6 +1046,24 @@ export default function BillingPage() {
                           >
                             {getStatusLabel(order.status)}
                           </span>
+                        </td>
+                        <td>
+                          {order.status.toUpperCase() === "PENDING" ? (
+                            <button
+                              type="button"
+                              className="vq-billing-order-action"
+                              onClick={() => void openOrderPayment(order)}
+                              disabled={openingPaymentFor !== null}
+                            >
+                              {openingPaymentFor === order.id
+                                ? "กำลังเปิด..."
+                                : "ชำระเงินต่อ"}
+                            </button>
+                          ) : order.status.toUpperCase() === "PAID" ? (
+                            <span className="vq-billing-order-complete">สำเร็จ</span>
+                          ) : (
+                            <span className="vq-billing-order-unavailable">—</span>
+                          )}
                         </td>
                       </tr>
                     ))}

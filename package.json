@@ -7,7 +7,9 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "pretypecheck": "prisma generate --config prisma7.config.ts",
+    "prebuild": "prisma generate --config prisma7.config.ts"
   },
   "dependencies": {
     "@better-auth/prisma-adapter": "^1.7.8",

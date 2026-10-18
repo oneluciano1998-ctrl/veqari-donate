@@ -145,6 +145,10 @@ export async function POST(request: Request) {
         name: true,
         price: true,
         currency: true,
+        productType: true,
+        monthlyQuota: true,
+        quotaAmount: true,
+        durationMonths: true,
       },
     });
 
@@ -155,9 +159,17 @@ export async function POST(request: Request) {
     if (
       !Number.isSafeInteger(plan.price) ||
       plan.price <= 0 ||
-      plan.currency !== "THB"
+      plan.currency !== "THB" ||
+      (plan.productType === "SUBSCRIPTION" &&
+        (!Number.isSafeInteger(plan.monthlyQuota) ||
+          plan.monthlyQuota < 0 ||
+          !Number.isSafeInteger(plan.durationMonths) ||
+          plan.durationMonths < 1 ||
+          plan.durationMonths > 24)) ||
+      (plan.productType === "QUOTA_PACK" &&
+        (!Number.isSafeInteger(plan.quotaAmount) || plan.quotaAmount <= 0))
     ) {
-      return jsonError("ข้อมูลราคาแพ็กเกจไม่ถูกต้อง", 400);
+      return jsonError("ข้อมูลราคาแพ็กเกจหรือโควตาไม่ถูกต้อง", 400);
     }
 
     const now = new Date();
@@ -175,6 +187,10 @@ export async function POST(request: Request) {
         currency: plan.currency,
         status: "PENDING",
         expiresAt,
+        productType: plan.productType,
+        monthlyQuotaSnapshot: plan.monthlyQuota,
+        quotaAmountSnapshot: plan.quotaAmount,
+        durationMonthsSnapshot: plan.durationMonths,
       },
       select: {
         id: true,
@@ -185,6 +201,10 @@ export async function POST(request: Request) {
         currency: true,
         status: true,
         expiresAt: true,
+        productType: true,
+        monthlyQuotaSnapshot: true,
+        quotaAmountSnapshot: true,
+        durationMonthsSnapshot: true,
         createdAt: true,
       },
     });
