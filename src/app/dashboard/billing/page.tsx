@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import Image from "next/image";
 import "./billing.css";
 
@@ -68,6 +68,19 @@ type ApiResponse<T> = {
   data?: T;
   error?: string;
 };
+
+function subscribeToLocationSearch(callback: () => void) {
+  window.addEventListener("popstate", callback);
+  return () => window.removeEventListener("popstate", callback);
+}
+
+function getLocationSearch() {
+  return window.location.search;
+}
+
+function getServerLocationSearch() {
+  return "";
+}
 
 function formatCurrency(amount: number, currency = "THB") {
   return new Intl.NumberFormat("th-TH", {
@@ -152,7 +165,16 @@ function getPlanFeatures(features: unknown): string[] {
 }
 
 export default function BillingPage() {
-  const [activeTab, setActiveTab] = useState<BillingTab>("plans");
+  const [manualActiveTab, setManualActiveTab] = useState<BillingTab | null>(null);
+  const locationSearch = useSyncExternalStore(
+    subscribeToLocationSearch,
+    getLocationSearch,
+    getServerLocationSearch,
+  );
+  const requestedTab = new URLSearchParams(locationSearch).get("tab");
+  const activeTab: BillingTab =
+    manualActiveTab ?? (requestedTab === "quota-packs" ? "quota-packs" : "plans");
+  const setActiveTab = setManualActiveTab;
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 
   const [plans, setPlans] = useState<Plan[]>([]);
@@ -263,10 +285,6 @@ export default function BillingPage() {
     const timer = setTimeout(() => {
       void loadPlans();
     }, 0);
-
-    if (window.location.search.includes("tab=quota-packs")) {
-      setActiveTab("quota-packs");
-    }
 
     return () => clearTimeout(timer);
   }, [loadPlans]);
