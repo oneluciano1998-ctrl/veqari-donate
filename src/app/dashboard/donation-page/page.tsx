@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import "./donation-page.css";
 
 const presets = [
@@ -39,6 +39,127 @@ export default function DonationPage() {
   const [presetId, setPresetId] = useState<PresetId>("neon");
   const [minimumAmount, setMinimumAmount] = useState("20");
   const [showMessage, setShowMessage] = useState(true);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [statusMessage, setStatusMessage] = useState("");
+  const [statusType, setStatusType] = useState<"success" | "error" | "info" | "">("");
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadSettings() {
+      setIsLoading(true);
+      try {
+        const response = await fetch("/api/donation-page", {
+          method: "GET",
+          cache: "no-store",
+        });
+        const result: unknown = await response.json();
+
+        if (!response.ok) {
+          const message =
+            typeof result === "object" && result !== null &&
+            "error" in result && typeof result.error === "string"
+              ? result.error
+              : "ไม่สามารถโหลดการตั้งค่าหน้าโดเนทได้";
+          throw new Error(message);
+        }
+
+        if (cancelled) return;
+
+        const settings =
+          typeof result === "object" && result !== null && "settings" in result
+            ? result.settings
+            : null;
+
+        if (typeof settings === "object" && settings !== null) {
+          const saved = settings as {
+            displayName?: unknown;
+            welcomeMessage?: unknown;
+            slug?: unknown;
+            presetId?: unknown;
+            minimumAmount?: unknown;
+            showMessage?: unknown;
+          };
+
+          if (typeof saved.displayName === "string") setDisplayName(saved.displayName);
+          if (typeof saved.welcomeMessage === "string") setWelcomeMessage(saved.welcomeMessage);
+          if (typeof saved.slug === "string") setDonationUrl(saved.slug);
+          if (typeof saved.presetId === "string" && presets.some((item) => item.id === saved.presetId)) {
+            setPresetId(saved.presetId as PresetId);
+          }
+          if (typeof saved.minimumAmount === "number") setMinimumAmount(String(saved.minimumAmount));
+          if (typeof saved.showMessage === "boolean") setShowMessage(saved.showMessage);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setStatusType("error");
+          setStatusMessage(error instanceof Error ? error.message : "เกิดข้อผิดพลาดขณะโหลดการตั้งค่า");
+        }
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    }
+
+    void loadSettings();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function saveSettings() {
+    const parsedMinimumAmount = Number(minimumAmount);
+    if (!Number.isInteger(parsedMinimumAmount) || parsedMinimumAmount < 1 || parsedMinimumAmount > 100000) {
+      setStatusType("error");
+      setStatusMessage("ยอดโดเนทขั้นต่ำต้องเป็นจำนวนเต็มระหว่าง 1–100,000 บาท");
+      return;
+    }
+
+    setIsSaving(true);
+    setStatusMessage("");
+    setStatusType("");
+
+    try {
+      const response = await fetch("/api/donation-page", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          displayName,
+          welcomeMessage,
+          slug: donationUrl,
+          presetId,
+          minimumAmount: parsedMinimumAmount,
+          showMessage,
+        }),
+      });
+      const result: unknown = await response.json();
+
+      if (!response.ok) {
+        const message =
+          typeof result === "object" && result !== null &&
+          "error" in result && typeof result.error === "string"
+            ? result.error
+            : "ไม่สามารถบันทึกการตั้งค่าหน้าโดเนทได้";
+        throw new Error(message);
+      }
+
+      const settings =
+        typeof result === "object" && result !== null && "settings" in result
+          ? result.settings
+          : null;
+      if (typeof settings === "object" && settings !== null && "slug" in settings && typeof settings.slug === "string") {
+        setDonationUrl(settings.slug);
+      }
+
+      setStatusType("success");
+      setStatusMessage("บันทึกการตั้งค่าหน้าโดเนทเรียบร้อยแล้ว");
+    } catch (error) {
+      setStatusType("error");
+      setStatusMessage(error instanceof Error ? error.message : "เกิดข้อผิดพลาดขณะบันทึกการตั้งค่า");
+    } finally {
+      setIsSaving(false);
+    }
+  }
 
   const preset = presets.find((item) => item.id === presetId) ?? presets[0];
 
@@ -59,7 +180,7 @@ export default function DonationPage() {
 
         <span className="vq-donation-draft-badge">
           <span />
-          โหมดตัวอย่าง
+          {isLoading ? "กำลังโหลดการตั้งค่า" : "โหมดตัวอย่าง"}
         </span>
       </header>
 
@@ -90,7 +211,7 @@ export default function DonationPage() {
           <label className="vq-donation-field">
             <span>ลิงก์ประจำหน้าของคุณ</span>
             <div className="vq-donation-slug-input">
-              <span>veqari.example/</span>
+              <span>veqari.com/</span>
               <input
                 type="text"
                 value={donationUrl}
@@ -215,6 +336,21 @@ export default function DonationPage() {
           <button
             type="button"
             className="vq-donation-reset"
+            onClick={() => void saveSettings()}
+            disabled={isSaving || isLoading}
+          >
+            {isSaving ? "กำลังบันทึก..." : "บันทึกการตั้งค่า"}
+          </button>
+
+          {statusMessage ? (
+            <p role="status" aria-live="polite" style={{ color: statusType === "error" ? "#ff7b8b" : statusType === "success" ? "#65e6b2" : "inherit" }}>
+              {statusMessage}
+            </p>
+          ) : null}
+
+          <button
+            type="button"
+            className="vq-donation-reset"
             onClick={() => {
               setDisplayName("VEQARI Creator");
               setWelcomeMessage(
@@ -321,9 +457,9 @@ export default function DonationPage() {
           <div className="vq-donation-preview-note">
             <span>i</span>
             <p>
-              การเปลี่ยนแปลงทั้งหมดในหน้านี้อยู่ในหน่วยความจำของเบราว์เซอร์
-              เมื่อรีเฟรชหน้าจะกลับเป็นค่าเริ่มต้น
-              และยังไม่มีลิงก์สาธารณะหรือระบบรับเงินจริง
+              {isLoading
+                ? "กำลังโหลดการตั้งค่าที่บันทึกไว้..."
+                : "การตั้งค่าจะถูกบันทึกในบัญชีของคุณเมื่อกดปุ่มบันทึก ลิงก์สาธารณะและระบบรับเงินจริงยังไม่ได้เปิดใช้งาน"}
             </p>
           </div>
         </section>

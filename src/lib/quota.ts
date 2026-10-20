@@ -14,6 +14,112 @@ type PaidOrderSnapshot = {
   durationMonthsSnapshot: number;
 };
 
+const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
+const FREE_INACTIVITY_MS = 30 * 24 * 60 * 60 * 1000;
+const SUBSCRIPTION_GRACE_MS = 3 * 24 * 60 * 60 * 1000;
+
+type BangkokDateParts = {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  millisecond: number;
+};
+
+function getBangkokDateParts(date: Date): BangkokDateParts {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Bangkok",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const value = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((part) => part.type === type)?.value);
+  const result = {
+    year: value("year"),
+    month: value("month"),
+    day: value("day"),
+    hour: value("hour"),
+    minute: value("minute"),
+    second: value("second"),
+    millisecond: date.getUTCMilliseconds(),
+  };
+
+  if (
+    !Object.values(result).every(Number.isInteger) ||
+    result.month < 1 ||
+    result.month > 12
+  ) {
+    throw new Error("Unable to determine the Bangkok date and time.");
+  }
+
+  return result;
+}
+
+function makeBangkokDate(parts: BangkokDateParts): Date {
+  return new Date(
+    Date.UTC(
+      parts.year,
+      parts.month - 1,
+      parts.day,
+      parts.hour,
+      parts.minute,
+      parts.second,
+      parts.millisecond,
+    ) - BANGKOK_OFFSET_MS,
+  );
+}
+
+export function addBangkokCalendarMonths(anchor: Date, months: number): Date {
+  if (!Number.isSafeInteger(months)) {
+    throw new Error("Calendar month offset must be an integer.");
+  }
+
+  const anchorParts = getBangkokDateParts(anchor);
+  const absoluteMonth = anchorParts.year * 12 + anchorParts.month - 1 + months;
+  const targetYear = Math.floor(absoluteMonth / 12);
+  const targetMonth = ((absoluteMonth % 12) + 12) % 12;
+  const targetDay = Math.min(
+    anchorParts.day,
+    new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate(),
+  );
+
+  return makeBangkokDate({
+    ...anchorParts,
+    year: targetYear,
+    month: targetMonth + 1,
+    day: targetDay,
+  });
+}
+
+function getAnchoredCycleIndex(anchor: Date, now: Date): number {
+  const anchorParts = getBangkokDateParts(anchor);
+  const nowParts = getBangkokDateParts(now);
+  const monthDifference =
+    (nowParts.year - anchorParts.year) * 12 +
+    nowParts.month -
+    anchorParts.month;
+  const candidate = addBangkokCalendarMonths(anchor, monthDifference);
+
+  return Math.max(0, candidate > now ? monthDifference - 1 : monthDifference);
+}
+
+export function getBangkokCycleBounds(anchor: Date, now: Date) {
+  const cycleIndex = getAnchoredCycleIndex(anchor, now);
+
+  return {
+    cycleIndex,
+    startsAt: addBangkokCalendarMonths(anchor, cycleIndex),
+    endsAt: addBangkokCalendarMonths(anchor, cycleIndex + 1),
+  };
+}
+
 async function lockUserQuotaState(tx: TransactionClient, userId: string) {
   await tx.$queryRaw<Array<{ id: string }>>(
     Prisma.sql`SELECT "id" FROM "user" WHERE "id" = ${userId} FOR UPDATE`,
@@ -56,26 +162,7 @@ export function getBangkokMonthBounds(now: Date) {
 }
 
 export function addCalendarMonths(date: Date, months: number): Date {
-  const targetMonthIndex = date.getUTCMonth() + months;
-  const targetYear =
-    date.getUTCFullYear() + Math.floor(targetMonthIndex / 12);
-  const targetMonth = ((targetMonthIndex % 12) + 12) % 12;
-  const targetDay = Math.min(
-    date.getUTCDate(),
-    new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate(),
-  );
-
-  return new Date(
-    Date.UTC(
-      targetYear,
-      targetMonth,
-      targetDay,
-      date.getUTCHours(),
-      date.getUTCMinutes(),
-      date.getUTCSeconds(),
-      date.getUTCMilliseconds(),
-    ),
-  );
+  return addBangkokCalendarMonths(date, months);
 }
 
 async function createQuotaGrant(
@@ -117,9 +204,15 @@ async function createQuotaGrant(
   });
 
   if (operationInsert.count === 0) {
-    return tx.quotaBucket.findUnique({
+    const existingBucket = await tx.quotaBucket.findUnique({
       where: { grantKey: input.grantKey },
     });
+    if (!existingBucket) {
+      throw new Error(
+        "Quota grant operation exists without its corresponding quota bucket.",
+      );
+    }
+    return existingBucket;
   }
 
   const bucket = await tx.quotaBucket.create({
@@ -161,19 +254,241 @@ async function createQuotaGrant(
   return bucket;
 }
 
+export class FreeClaimUnavailableError extends Error {
+  readonly availableAt: Date | null;
+
+  constructor(message: string, availableAt: Date | null = null) {
+    super(message);
+    this.name = "FreeClaimUnavailableError";
+    this.availableAt = availableAt;
+  }
+}
+
+async function closeInactiveFreeEntitlement(
+  tx: TransactionClient,
+  entitlement: {
+    id: string;
+    userId: string;
+    lastActivityAt: Date;
+  },
+  inactiveAt: Date,
+  now: Date,
+) {
+  await tx.freeEntitlement.updateMany({
+    where: { id: entitlement.id, endedAt: null },
+    data: { endedAt: inactiveAt, updatedAt: now },
+  });
+  await tx.quotaBucket.updateMany({
+    where: {
+      userId: entitlement.userId,
+      type: "MONTHLY",
+      grantKey: { startsWith: `free:${entitlement.id}:cycle:` },
+      OR: [{ expiresAt: null }, { expiresAt: { gt: inactiveAt } }],
+    },
+    data: { expiresAt: inactiveAt, updatedAt: now },
+  });
+}
+
+async function refreshFreeEntitlementActivity(
+  tx: TransactionClient,
+  userId: string,
+  now: Date,
+) {
+  const entitlement = await tx.freeEntitlement.findFirst({
+    where: { userId, endedAt: null },
+    orderBy: { startedAt: "desc" },
+    select: {
+      id: true,
+      userId: true,
+      startedAt: true,
+      lastActivityAt: true,
+      quotaPerCycle: true,
+    },
+  });
+
+  if (!entitlement) return null;
+
+  const paidSubscriptionAfterClaim = await tx.subscription.findFirst({
+    where: {
+      userId,
+      startsAt: { gt: entitlement.startedAt },
+    },
+    select: { id: true },
+  });
+  if (paidSubscriptionAfterClaim) return null;
+
+  const inactivityDeadline = new Date(
+    entitlement.lastActivityAt.getTime() + FREE_INACTIVITY_MS,
+  );
+  if (inactivityDeadline <= now) {
+    await closeInactiveFreeEntitlement(
+      tx,
+      entitlement,
+      inactivityDeadline,
+      now,
+    );
+    return null;
+  }
+
+  await tx.freeEntitlement.update({
+    where: { id: entitlement.id },
+    data: { lastActivityAt: now, updatedAt: now },
+  });
+
+  const cycle = getBangkokCycleBounds(entitlement.startedAt, now);
+  const nextInactivityDeadline = new Date(now.getTime() + FREE_INACTIVITY_MS);
+  const expiresAt = new Date(
+    Math.min(cycle.endsAt.getTime(), nextInactivityDeadline.getTime()),
+  );
+  await tx.quotaBucket.updateMany({
+    where: {
+      userId,
+      type: "MONTHLY",
+      grantKey: `free:${entitlement.id}:cycle:${cycle.cycleIndex}`,
+      startsAt: { lte: now },
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+    },
+    data: { expiresAt, updatedAt: now },
+  });
+
+  return { ...entitlement, lastActivityAt: now };
+}
+
+async function findActiveLegacyMonthlyBucket(
+  tx: TransactionClient,
+  userId: string,
+  now: Date,
+) {
+  const buckets = await tx.quotaBucket.findMany({
+    where: {
+      userId,
+      type: "MONTHLY",
+      startsAt: { lte: now },
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      grantKey: { startsWith: "monthly:" },
+    },
+    orderBy: [{ expiresAt: "asc" }, { createdAt: "desc" }],
+  });
+
+  return buckets[0] ?? null;
+}
+
+export async function recordFreeEntitlementActivity(
+  userId: string,
+  now = new Date(),
+) {
+  return prisma.$transaction(async (tx) => {
+    await lockUserQuotaState(tx, userId);
+    return refreshFreeEntitlementActivity(tx, userId, now);
+  });
+}
+
+export async function claimFreeQuota(userId: string, now = new Date()) {
+  return prisma.$transaction(async (tx) => {
+    await lockUserQuotaState(tx, userId);
+
+    const graceCutoff = new Date(now.getTime() - SUBSCRIPTION_GRACE_MS);
+    const paidSubscription = await tx.subscription.findFirst({
+      where: {
+        userId,
+        status: "ACTIVE",
+        startsAt: { lte: now },
+        endsAt: { gt: graceCutoff },
+      },
+      select: { id: true },
+    });
+    if (paidSubscription) {
+      throw new FreeClaimUnavailableError(
+        "แพ็กเกจที่ชำระเงินยังมีผลหรืออยู่ในช่วงผ่อนผัน",
+      );
+    }
+
+    const activeEntitlement = await refreshFreeEntitlementActivity(
+      tx,
+      userId,
+      now,
+    );
+    if (activeEntitlement) {
+      return {
+        id: activeEntitlement.id,
+        startsAt: activeEntitlement.startedAt,
+        lastActivityAt: activeEntitlement.lastActivityAt,
+      };
+    }
+
+    const legacyBucket = await findActiveLegacyMonthlyBucket(tx, userId, now);
+    if (legacyBucket) {
+      throw new FreeClaimUnavailableError(
+        "โควตารอบเดิมยังใช้งานได้จนกว่าจะหมดอายุ",
+        legacyBucket.expiresAt,
+      );
+    }
+
+    const freePlan = await tx.plan.findFirst({
+      where: {
+        code: "FREE",
+        isActive: true,
+        productType: "SUBSCRIPTION",
+      },
+      select: { id: true, monthlyQuota: true },
+    });
+    if (
+      !freePlan ||
+      !Number.isSafeInteger(freePlan.monthlyQuota) ||
+      freePlan.monthlyQuota <= 0
+    ) {
+      throw new QuotaConfigurationError(
+        "ไม่พบการตั้งค่าแพ็กเกจ FREE หรือโควตาที่ถูกต้อง",
+      );
+    }
+
+    const entitlement = await tx.freeEntitlement.create({
+      data: {
+        userId,
+        startedAt: now,
+        lastActivityAt: now,
+        quotaPerCycle: freePlan.monthlyQuota,
+        createdAt: now,
+        updatedAt: now,
+      },
+      select: { id: true, startedAt: true, quotaPerCycle: true },
+    });
+
+    const cycle = getBangkokCycleBounds(entitlement.startedAt, now);
+    const inactivityDeadline = new Date(now.getTime() + FREE_INACTIVITY_MS);
+    const expiresAt = new Date(
+      Math.min(cycle.endsAt.getTime(), inactivityDeadline.getTime()),
+    );
+    await createQuotaGrant(tx, {
+      userId,
+      type: "MONTHLY",
+      grantKey: `free:${entitlement.id}:cycle:${cycle.cycleIndex}`,
+      periodKey: `free:${entitlement.id}:cycle:${cycle.cycleIndex}`,
+      grantedAmount: entitlement.quotaPerCycle,
+      startsAt: entitlement.startedAt,
+      expiresAt,
+      referenceType: "FREE_CLAIM",
+      referenceId: entitlement.id,
+      now,
+    });
+
+    return entitlement;
+  });
+}
+
 export async function ensureCurrentMonthlyQuota(
   tx: TransactionClient,
   userId: string,
   now: Date,
 ) {
   await lockUserQuotaState(tx, userId);
-  const month = getBangkokMonthBounds(now);
+  const graceCutoff = new Date(now.getTime() - SUBSCRIPTION_GRACE_MS);
 
   await tx.subscription.updateMany({
     where: {
       userId,
       status: "ACTIVE",
-      endsAt: { lte: now },
+      endsAt: { lte: graceCutoff },
     },
     data: { status: "EXPIRED", updatedAt: now },
   });
@@ -183,7 +498,7 @@ export async function ensureCurrentMonthlyQuota(
       userId,
       status: "ACTIVE",
       startsAt: { lte: now },
-      endsAt: { gt: now },
+      endsAt: { gt: graceCutoff },
     },
     orderBy: { endsAt: "desc" },
     select: {
@@ -191,61 +506,112 @@ export async function ensureCurrentMonthlyQuota(
       sourceOrderId: true,
       startsAt: true,
       endsAt: true,
-      plan: {
+      sourceOrder: {
         select: {
-          id: true,
-          monthlyQuota: true,
+          monthlyQuotaSnapshot: true,
+          durationMonthsSnapshot: true,
         },
       },
     },
   });
 
-  const latestEndedSubscription = subscription
-    ? null
-    : await tx.subscription.findFirst({
-        where: {
-          userId,
-          status: { in: ["EXPIRED", "CANCELLED", "REFUNDED"] },
-          endsAt: { gt: month.startsAt, lte: now },
-        },
-        orderBy: { endsAt: "desc" },
-        select: { id: true, endsAt: true },
-      });
+  const legacyBucket = await findActiveLegacyMonthlyBucket(tx, userId, now);
+  if (legacyBucket) return legacyBucket;
 
-  const freePlan = subscription
-    ? null
-    : await tx.plan.findFirst({
-        where: {
-          code: "FREE",
-          isActive: true,
-          productType: "SUBSCRIPTION",
-        },
-        select: { id: true, monthlyQuota: true },
-      });
+  let grantInput: Parameters<typeof createQuotaGrant>[1] | null = null;
+  if (subscription) {
+    const quota = subscription.sourceOrder.monthlyQuotaSnapshot;
+    const durationMonths = subscription.sourceOrder.durationMonthsSnapshot;
+    if (
+      !Number.isSafeInteger(quota) ||
+      quota < 0 ||
+      !Number.isSafeInteger(durationMonths) ||
+      durationMonths < 1
+    ) {
+      throw new QuotaConfigurationError("ข้อมูลโควตาหรือรอบแพ็กเกจไม่ถูกต้อง");
+    }
 
-  const plan = subscription?.plan ?? freePlan;
+    if (quota === 0) return null;
 
-  if (!plan || !Number.isSafeInteger(plan.monthlyQuota) || plan.monthlyQuota < 0) {
-    throw new QuotaConfigurationError(
-      "ไม่พบการตั้งค่าแพ็กเกจ FREE หรือโควตารายเดือนที่ถูกต้อง",
+    const cycleIndex = Math.min(
+      getAnchoredCycleIndex(subscription.startsAt, now),
+      durationMonths - 1,
     );
+    const cycleStart = addBangkokCalendarMonths(subscription.startsAt, cycleIndex);
+    const nextCycleStart = addBangkokCalendarMonths(
+      subscription.startsAt,
+      cycleIndex + 1,
+    );
+    const periodEnd = new Date(
+      Math.min(nextCycleStart.getTime(), subscription.endsAt.getTime()),
+    );
+    const finalCycle = cycleIndex === durationMonths - 1;
+    const expiresAt = finalCycle
+      ? new Date(subscription.endsAt.getTime() + SUBSCRIPTION_GRACE_MS)
+      : periodEnd;
+    const grantKey = `subscription:${subscription.id}:cycle:${cycleIndex}`;
+    const existing = await tx.quotaBucket.findUnique({ where: { grantKey } });
+    if (existing) {
+      if (
+        existing.userId !== userId ||
+        existing.type !== "MONTHLY" ||
+        existing.subscriptionId !== subscription.id ||
+        existing.sourceOrderId !== subscription.sourceOrderId ||
+        existing.grantedAmount !== quota ||
+        existing.periodKey !== grantKey ||
+        existing.startsAt.getTime() !== cycleStart.getTime() ||
+        existing.expiresAt?.getTime() !== expiresAt.getTime()
+      ) {
+        throw new Error(
+          "Subscription cycle quota bucket metadata is inconsistent.",
+        );
+      }
+      return existing;
+    }
+
+    grantInput = {
+      userId,
+      type: "MONTHLY",
+      grantKey,
+      periodKey: grantKey,
+      grantedAmount: quota,
+      startsAt: cycleStart,
+      expiresAt,
+      subscriptionId: subscription.id,
+      sourceOrderId: subscription.sourceOrderId,
+      referenceType: "SUBSCRIPTION_MONTHLY",
+      referenceId: subscription.id,
+      now,
+    };
+  } else {
+    const entitlement = await refreshFreeEntitlementActivity(tx, userId, now);
+    if (!entitlement) return null;
+
+    const cycle = getBangkokCycleBounds(entitlement.startedAt, now);
+    const grantKey = `free:${entitlement.id}:cycle:${cycle.cycleIndex}`;
+    const existing = await tx.quotaBucket.findUnique({ where: { grantKey } });
+    if (existing) return existing;
+
+    const expiresAt = new Date(
+      Math.min(
+        cycle.endsAt.getTime(),
+        entitlement.lastActivityAt.getTime() + FREE_INACTIVITY_MS,
+      ),
+    );
+    grantInput = {
+      userId,
+      type: "MONTHLY",
+      grantKey,
+      periodKey: grantKey,
+      grantedAmount: entitlement.quotaPerCycle,
+      startsAt: cycle.startsAt,
+      expiresAt,
+      referenceType: "FREE_CLAIM_MONTHLY",
+      referenceId: entitlement.id,
+      now,
+    };
   }
 
-  const grantKey = subscription
-    ? `monthly:${userId}:${subscription.id}:${month.periodKey}`
-    : latestEndedSubscription
-      ? `monthly:${userId}:free:${plan.id}:${month.periodKey}:after:${latestEndedSubscription.id}`
-      : `monthly:${userId}:free:${plan.id}:${month.periodKey}`;
-
-  const existing = await tx.quotaBucket.findUnique({
-    where: { grantKey },
-  });
-
-  if (existing) {
-    return existing;
-  }
-
-  // Any older monthly bucket must stop being usable before a replacement is granted.
   await tx.quotaBucket.updateMany({
     where: {
       userId,
@@ -253,41 +619,10 @@ export async function ensureCurrentMonthlyQuota(
       startsAt: { lte: now },
       OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
     },
-    data: {
-      expiresAt: now,
-      updatedAt: now,
-    },
+    data: { expiresAt: now, updatedAt: now },
   });
 
-  const startsAt = subscription
-    ? new Date(Math.max(month.startsAt.getTime(), subscription.startsAt.getTime()))
-    : latestEndedSubscription
-      ? new Date(Math.max(month.startsAt.getTime(), latestEndedSubscription.endsAt.getTime()))
-      : month.startsAt;
-  const expiryCandidates = [month.endsAt];
-  if (subscription) expiryCandidates.push(subscription.endsAt);
-  const expiresAt = new Date(
-    Math.min(...expiryCandidates.map((date) => date.getTime())),
-  );
-
-  return createQuotaGrant(tx, {
-    userId,
-    type: "MONTHLY",
-    grantKey,
-    periodKey: month.periodKey,
-    grantedAmount: plan.monthlyQuota,
-    startsAt,
-    expiresAt,
-    subscriptionId: subscription?.id ?? null,
-    sourceOrderId: subscription?.sourceOrderId ?? null,
-    referenceType: subscription
-      ? "SUBSCRIPTION_MONTHLY"
-      : latestEndedSubscription
-        ? "FREE_AFTER_SUBSCRIPTION"
-        : "FREE_MONTHLY",
-    referenceId: subscription?.id ?? latestEndedSubscription?.id ?? plan.id,
-    now,
-  });
+  return createQuotaGrant(tx, grantInput);
 }
 
 export async function grantPaidOrderEntitlement(
@@ -331,7 +666,37 @@ export async function grantPaidOrderEntitlement(
     where: { sourceOrderId: order.id },
     select: { id: true },
   });
-  if (existingSubscription) return existingSubscription;
+  if (existingSubscription) {
+    if (order.monthlyQuotaSnapshot > 0) {
+      const firstCycleBucket = await tx.quotaBucket.findUnique({
+        where: {
+          grantKey: `subscription:${existingSubscription.id}:cycle:0`,
+        },
+        select: {
+          userId: true,
+          type: true,
+          grantedAmount: true,
+          subscriptionId: true,
+          sourceOrderId: true,
+        },
+      });
+
+      if (
+        !firstCycleBucket ||
+        firstCycleBucket.userId !== order.userId ||
+        firstCycleBucket.type !== "MONTHLY" ||
+        firstCycleBucket.grantedAmount !== order.monthlyQuotaSnapshot ||
+        firstCycleBucket.subscriptionId !== existingSubscription.id ||
+        firstCycleBucket.sourceOrderId !== order.id
+      ) {
+        throw new Error(
+          "Existing subscription is missing its matching first-cycle quota bucket.",
+        );
+      }
+    }
+
+    return existingSubscription;
+  }
 
   const activeSubscriptions = await tx.subscription.findMany({
     where: {
@@ -364,7 +729,15 @@ export async function grantPaidOrderEntitlement(
     },
     data: { expiresAt: paidAt, updatedAt: paidAt },
   });
+  await tx.freeEntitlement.updateMany({
+    where: { userId: order.userId, endedAt: null },
+    data: { endedAt: paidAt, updatedAt: paidAt },
+  });
 
+  const endsAt = addBangkokCalendarMonths(
+    paidAt,
+    order.durationMonthsSnapshot,
+  );
   const subscription = await tx.subscription.create({
     data: {
       userId: order.userId,
@@ -372,26 +745,24 @@ export async function grantPaidOrderEntitlement(
       sourceOrderId: order.id,
       status: "ACTIVE",
       startsAt: paidAt,
-      endsAt: addCalendarMonths(paidAt, order.durationMonthsSnapshot),
+      endsAt,
       createdAt: paidAt,
       updatedAt: paidAt,
     },
   });
 
   if (order.monthlyQuotaSnapshot > 0) {
-    const month = getBangkokMonthBounds(paidAt);
-    const expiresAt = new Date(
-      Math.min(
-        month.endsAt.getTime(),
-        subscription.endsAt.getTime(),
-      ),
-    );
+    const firstCycleEnd = addBangkokCalendarMonths(paidAt, 1);
+    const firstCycleIsFinal = order.durationMonthsSnapshot === 1;
+    const expiresAt = firstCycleIsFinal
+      ? new Date(endsAt.getTime() + SUBSCRIPTION_GRACE_MS)
+      : new Date(Math.min(firstCycleEnd.getTime(), endsAt.getTime()));
 
     await createQuotaGrant(tx, {
       userId: order.userId,
       type: "MONTHLY",
-      grantKey: `monthly:${order.userId}:${subscription.id}:${month.periodKey}`,
-      periodKey: month.periodKey,
+      grantKey: `subscription:${subscription.id}:cycle:0`,
+      periodKey: `subscription:${subscription.id}:cycle:0`,
       grantedAmount: order.monthlyQuotaSnapshot,
       startsAt: paidAt,
       expiresAt,
@@ -525,7 +896,7 @@ export async function consumeQuota(
       };
     }
 
-    await ensureCurrentMonthlyQuota(tx, userId, now);
+    const monthlyBucket = await ensureCurrentMonthlyQuota(tx, userId, now);
 
     const lockedBuckets = await tx.$queryRaw<
       Array<{
@@ -541,6 +912,7 @@ export async function consumeQuota(
         AND "startsAt" <= ${now}
         AND ("expiresAt" IS NULL OR "expiresAt" > ${now})
         AND "usedAmount" < "grantedAmount"
+        AND ("type" = 'PURCHASED' OR "id" = ${monthlyBucket?.id ?? null})
       ORDER BY
         CASE WHEN "type" = 'MONTHLY' THEN 0 ELSE 1 END,
         "createdAt" ASC
@@ -607,33 +979,30 @@ export async function consumeQuota(
 
 export async function getQuotaSummary(userId: string, now = new Date()) {
   return prisma.$transaction(async (tx) => {
-    await ensureCurrentMonthlyQuota(tx, userId, now);
+    const monthlyBucket = await ensureCurrentMonthlyQuota(tx, userId, now);
 
-    const buckets = await tx.quotaBucket.findMany({
+    const purchasedBuckets = await tx.quotaBucket.findMany({
       where: {
         userId,
+        type: "PURCHASED",
         startsAt: { lte: now },
         OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
       },
       select: {
-        id: true,
-        type: true,
         grantedAmount: true,
         usedAmount: true,
-        startsAt: true,
-        expiresAt: true,
-        periodKey: true,
       },
     });
 
-    const monthly = buckets.filter((bucket) => bucket.type === "MONTHLY");
-    const purchased = buckets.filter((bucket) => bucket.type === "PURCHASED");
-    const sum = (items: typeof buckets, field: "grantedAmount" | "usedAmount") =>
+    const sum = (
+      items: typeof purchasedBuckets,
+      field: "grantedAmount" | "usedAmount",
+    ) =>
       items.reduce((total, item) => total + item[field], 0);
-    const monthlyGranted = sum(monthly, "grantedAmount");
-    const monthlyUsed = sum(monthly, "usedAmount");
-    const purchasedGranted = sum(purchased, "grantedAmount");
-    const purchasedUsed = sum(purchased, "usedAmount");
+    const monthlyGranted = monthlyBucket?.grantedAmount ?? 0;
+    const monthlyUsed = monthlyBucket?.usedAmount ?? 0;
+    const purchasedGranted = sum(purchasedBuckets, "grantedAmount");
+    const purchasedUsed = sum(purchasedBuckets, "usedAmount");
 
     return {
       totalRemaining:
@@ -643,7 +1012,7 @@ export async function getQuotaSummary(userId: string, now = new Date()) {
         granted: monthlyGranted,
         used: monthlyUsed,
         remaining: Math.max(0, monthlyGranted - monthlyUsed),
-        resetsAt: getBangkokMonthBounds(now).endsAt,
+        resetsAt: monthlyBucket?.expiresAt ?? null,
       },
       purchased: {
         granted: purchasedGranted,

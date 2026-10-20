@@ -1,10 +1,11 @@
-
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { headers } from "next/headers";
+import { Prisma } from "@/generated/prisma/client";
 
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { addBangkokCalendarMonths } from "@/lib/quota";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,6 +15,11 @@ const NO_STORE_HEADERS = {
 };
 
 const ORDER_EXPIRY_MINUTES = 15;
+const SLIP_VERIFICATION_IN_PROGRESS_PREFIX = "SLIP_VERIFICATION_IN_PROGRESS:";
+const SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX =
+  "SLIP_VERIFICATION_REQUIRES_MANUAL_REVIEW:";
+const TRANSACTION_MAX_WAIT_MS = 10_000;
+const TRANSACTION_TIMEOUT_MS = 10_000;
 
 type CreateOrderBody = {
   planCode?: unknown;
@@ -36,7 +42,136 @@ function jsonError(message: string, status: number) {
   );
 }
 
-// GET: Retrieve the current user's order history.
+function hasUnresolvedSlipVerification(verificationError: string | null) {
+  return (
+    verificationError?.startsWith(SLIP_VERIFICATION_IN_PROGRESS_PREFIX) === true ||
+    verificationError?.startsWith(SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX) === true
+  );
+}
+
+/**
+ * Expire stale orders using the same lock order as QR reservation, single-order
+ * expiry, and slip verification: lock the Order first, then inspect/update its
+ * Payments. The external provider is never called from this transaction.
+ *
+ * Any VERIFYING/PAID payment or explicit slip-verification marker blocks
+ * automatic expiry so uncertain payment outcomes remain available for review.
+ */
+async function expireEligibleOrders(userId: string, now: Date): Promise<void> {
+  await prisma.$transaction(
+    async (tx) => {
+      const expiredOrders = await tx.order.findMany({
+        where: {
+          userId,
+          status: "PENDING",
+          expiresAt: { lte: now },
+        },
+        select: { id: true },
+        orderBy: { expiresAt: "asc" },
+        take: 100,
+      });
+
+      for (const candidate of expiredOrders) {
+        // Always acquire the Order lock before reading or writing its Payments.
+        // Other billing routes must follow this same order to reduce deadlocks.
+        const lockedOrders = await tx.$queryRaw<Array<{ id: string }>>(
+          Prisma.sql`
+            SELECT "id"
+            FROM "orders"
+            WHERE "id" = ${candidate.id}
+              AND "userId" = ${userId}
+              AND "status" = 'PENDING'
+              AND "expiresAt" <= ${now}
+            FOR UPDATE
+          `,
+        );
+
+        if (lockedOrders.length !== 1) continue;
+
+        const payments = await tx.payment.findMany({
+          where: { orderId: candidate.id },
+          select: {
+            id: true,
+            status: true,
+            expiresAt: true,
+            verificationError: true,
+          },
+        });
+
+        const hasUnresolvedPayment = payments.some(
+          (payment) =>
+            payment.status === "VERIFYING" ||
+            payment.status === "PAID" ||
+            hasUnresolvedSlipVerification(payment.verificationError),
+        );
+
+        if (hasUnresolvedPayment) {
+          // Preserve the entire order for reconciliation. Do not expire a
+          // different Payment attached to the same unresolved Order.
+          continue;
+        }
+
+        for (const payment of payments) {
+          if (payment.status !== "PENDING" || payment.expiresAt > now) {
+            continue;
+          }
+
+          if (hasUnresolvedSlipVerification(payment.verificationError)) {
+            continue;
+          }
+
+          await tx.payment.updateMany({
+            where: {
+              id: payment.id,
+              orderId: candidate.id,
+              status: "PENDING",
+              expiresAt: { lte: now },
+              verificationError: payment.verificationError,
+            },
+            data: {
+              status: "EXPIRED",
+              verificationError: "Payment expired after its order deadline.",
+            },
+          });
+        }
+
+        // Final relational guard protects against unexpected inconsistent rows.
+        await tx.order.updateMany({
+          where: {
+            id: candidate.id,
+            userId,
+            status: "PENDING",
+            expiresAt: { lte: now },
+            payments: {
+              none: {
+                OR: [
+                  { status: { in: ["VERIFYING", "PAID"] } },
+                  {
+                    verificationError: {
+                      startsWith: SLIP_VERIFICATION_IN_PROGRESS_PREFIX,
+                    },
+                  },
+                  {
+                    verificationError: {
+                      startsWith: SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX,
+                    },
+                  },
+                ],
+              },
+            },
+          },
+          data: { status: "EXPIRED" },
+        });
+      }
+    },
+    {
+      maxWait: TRANSACTION_MAX_WAIT_MS,
+      timeout: TRANSACTION_TIMEOUT_MS,
+    },
+  );
+}
+
+// GET: Retrieve the current user's order history and expire safe stale orders.
 export async function GET() {
   try {
     const session = await auth.api.getSession({
@@ -46,6 +181,9 @@ export async function GET() {
     if (!session?.user?.id) {
       return jsonError("กรุณาเข้าสู่ระบบ", 401);
     }
+
+    const now = new Date();
+    await expireEligibleOrders(session.user.id, now);
 
     const orders = await prisma.order.findMany({
       where: {
@@ -61,6 +199,8 @@ export async function GET() {
         expiresAt: true,
         paidAt: true,
         createdAt: true,
+        productType: true,
+        durationMonthsSnapshot: true,
         payments: {
           select: {
             id: true,
@@ -97,6 +237,18 @@ export async function GET() {
           expiresAt: order.expiresAt,
           paidAt: order.paidAt,
           createdAt: order.createdAt,
+          productType: order.productType,
+          estimatedCycle:
+            order.status === "PENDING" &&
+            order.productType === "SUBSCRIPTION"
+              ? {
+                  startsAt: now,
+                  endsAt: addBangkokCalendarMonths(
+                    now,
+                    order.durationMonthsSnapshot,
+                  ),
+                }
+              : null,
           payment: order.payments[0] ?? null,
         })),
       },
@@ -209,10 +361,18 @@ export async function POST(request: Request) {
       },
     });
 
+    const estimatedCycle =
+      order.productType === "SUBSCRIPTION"
+        ? {
+            startsAt: now,
+            endsAt: addBangkokCalendarMonths(now, order.durationMonthsSnapshot),
+          }
+        : null;
+
     return NextResponse.json(
       {
         success: true,
-        data: order,
+        data: { ...order, estimatedCycle },
       },
       { status: 201, headers: NO_STORE_HEADERS },
     );

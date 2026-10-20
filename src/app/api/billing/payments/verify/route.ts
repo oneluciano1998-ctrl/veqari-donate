@@ -12,6 +12,9 @@ export const dynamic = "force-dynamic";
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
 const SLIP2GO_TIMEOUT_MS = 15_000;
+const SLIP_VERIFICATION_IN_PROGRESS_PREFIX = "SLIP_VERIFICATION_IN_PROGRESS:";
+const SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX =
+  "SLIP_VERIFICATION_REQUIRES_MANUAL_REVIEW:";
 
 type VerifySlipBody = {
   paymentId?: unknown;
@@ -106,6 +109,7 @@ export async function POST(request: Request) {
         amount: true,
         currency: true,
         expiresAt: true,
+        verificationError: true,
         paidAt: true,
         order: {
           select: {
@@ -143,6 +147,20 @@ export async function POST(request: Request) {
           },
         },
         { headers: NO_STORE_HEADERS },
+      );
+    }
+
+    if (
+      payment.verificationError?.startsWith(
+        SLIP_VERIFICATION_IN_PROGRESS_PREFIX,
+      ) ||
+      payment.verificationError?.startsWith(
+        SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX,
+      )
+    ) {
+      return jsonError(
+        "รายการนี้กำลังตรวจสอบหรือรอผู้ดูแลตรวจสอบ กรุณาอย่าลองส่งสลิปซ้ำ",
+        409,
       );
     }
 
@@ -191,6 +209,47 @@ export async function POST(request: Request) {
       return jsonError("ระบบตรวจสอบสลิปยังตั้งค่าไม่ครบ", 503);
     }
 
+    // Claim the Order first, then its Payment. Keep this lock order consistent
+    // with QR reservation and single-order expiry to reduce deadlock risk.
+    // The transaction ends before the external Slip2Go request begins.
+    const claimAt = new Date();
+    const verificationMarker = `${SLIP_VERIFICATION_IN_PROGRESS_PREFIX}${claimAt.toISOString()}`;
+    const claimed = await prisma.$transaction(async (tx) => {
+      const lockedOrders = await tx.$queryRaw<Array<{ id: string }>>(
+        Prisma.sql`
+          SELECT "id"
+          FROM "orders"
+          WHERE "id" = ${payment.orderId}
+            AND "userId" = ${payment.order.userId}
+            AND "status" = 'PENDING'
+            AND "expiresAt" > ${claimAt}
+          FOR UPDATE
+        `,
+      );
+
+      if (lockedOrders.length !== 1) return false;
+
+      const updated = await tx.payment.updateMany({
+        where: {
+          id: payment.id,
+          orderId: payment.orderId,
+          status: "PENDING",
+          verificationError: null,
+          expiresAt: { gt: claimAt },
+        },
+        data: { verificationError: verificationMarker },
+      });
+
+      return updated.count === 1;
+    });
+
+    if (!claimed) {
+      return jsonError(
+        "สถานะรายการเปลี่ยนแปลงหรือหมดอายุแล้ว กรุณาติดต่อผู้ดูแลหากโอนเงินแล้ว",
+        409,
+      );
+    }
+
     const controller = new AbortController();
     const timeout = setTimeout(
       () => controller.abort(),
@@ -235,7 +294,19 @@ export async function POST(request: Request) {
         "Slip2Go verification request failed:",
         error instanceof Error ? error.name : "Unknown error",
       );
-      return jsonError("ไม่สามารถติดต่อระบบตรวจสอบสลิปได้", 502);
+      await prisma.payment.updateMany({
+        where: {
+          id: payment.id,
+          orderId: payment.orderId,
+          status: { in: ["PENDING", "EXPIRED"] },
+          verificationError: verificationMarker,
+        },
+        data: {
+          verificationError:
+            `${SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX} Slip2Go verification outcome is unknown after a network failure. Review provider records before resolving this payment.`,
+        },
+      });
+      return jsonError("ไม่สามารถติดต่อระบบตรวจสอบสลิปได้ รายการถูกพักไว้ตรวจสอบ", 502);
     } finally {
       clearTimeout(timeout);
     }
@@ -245,6 +316,21 @@ export async function POST(request: Request) {
         "Slip2Go verification returned HTTP",
         providerResponse.status,
       );
+      // Do not assume every HTTP 4xx is a definitive slip rejection. Without
+      // a documented provider-specific guarantee, preserve the claim for
+      // manual review rather than allowing a potentially paid slip to retry.
+      await prisma.payment.updateMany({
+        where: {
+          id: payment.id,
+          orderId: payment.orderId,
+          status: { in: ["PENDING", "EXPIRED"] },
+          verificationError: verificationMarker,
+        },
+        data: {
+          verificationError:
+            `${SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX} Slip2Go returned HTTP ${providerResponse.status}; verification outcome may be uncertain. Review provider records before resolving this payment.`,
+        },
+      });
       return jsonError("ผู้ให้บริการตรวจสอบสลิปไม่สำเร็จ", 502);
     }
 
@@ -252,20 +338,62 @@ export async function POST(request: Request) {
     try {
       result = (await providerResponse.json()) as Slip2GoResponse;
     } catch {
-      return jsonError("ได้รับข้อมูลตอบกลับไม่ถูกต้อง", 502);
+      await prisma.payment.updateMany({
+        where: {
+          id: payment.id,
+          orderId: payment.orderId,
+          status: { in: ["PENDING", "EXPIRED"] },
+          verificationError: verificationMarker,
+        },
+        data: {
+          verificationError:
+            `${SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX} Slip2Go returned an unreadable response. Review provider records before resolving this payment.`,
+        },
+      });
+      return jsonError("ได้รับข้อมูลตอบกลับไม่ถูกต้อง รายการถูกพักไว้ตรวจสอบ", 502);
     }
 
     if (result.code !== "200000") {
-      if (result.code === "200501") {
-        return jsonError("สลิปนี้ถูกใช้ไปแล้ว", 409);
-      }
-      if (result.code === "200401") {
-        return jsonError("บัญชีผู้รับในสลิปไม่ตรงกัน", 422);
-      }
-      if (result.code === "200402") {
+      // Only clear the claim for the three known, explicit business
+      // rejections already handled by this route. Unknown provider codes are
+      // treated conservatively because their settlement meaning is not known.
+      if (["200501", "200401", "200402"].includes(String(result.code))) {
+        await prisma.payment.updateMany({
+          where: {
+            id: payment.id,
+            orderId: payment.orderId,
+            status: "PENDING",
+            verificationError: verificationMarker,
+          },
+          data: { verificationError: null },
+        });
+
+        if (result.code === "200501") {
+          return jsonError("สลิปนี้ถูกใช้ไปแล้ว", 409);
+        }
+        if (result.code === "200401") {
+          return jsonError("บัญชีผู้รับในสลิปไม่ตรงกัน", 422);
+        }
         return jsonError("ยอดเงินในสลิปไม่ตรงกับคำสั่งซื้อ", 422);
       }
-      return jsonError("ไม่สามารถยืนยันสลิปได้", 422);
+
+      const providerResultAt = new Date();
+      await prisma.payment.updateMany({
+        where: {
+          id: payment.id,
+          orderId: payment.orderId,
+          status: { in: ["PENDING", "EXPIRED"] },
+          verificationError: verificationMarker,
+        },
+        data: {
+          verificationResponse:
+            JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
+          verifiedAt: providerResultAt,
+          verificationError:
+            `${SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX} Slip2Go returned an unclassified non-success code (${String(result.code)}). Review provider records before resolving this payment.`,
+        },
+      });
+      return jsonError("ไม่สามารถยืนยันสลิปได้ รายการถูกพักไว้ตรวจสอบ", 422);
     }
 
     const referenceId = result.data?.referenceId;
@@ -282,25 +410,62 @@ export async function POST(request: Request) {
       verifiedAmount !== payment.amount
     ) {
       console.error("Slip2Go returned incomplete or mismatched slip data.");
-      return jsonError("ข้อมูลสลิปที่ตรวจสอบได้ไม่ถูกต้อง", 422);
+      await prisma.payment.updateMany({
+        where: {
+          id: payment.id,
+          orderId: payment.orderId,
+          status: { in: ["PENDING", "EXPIRED"] },
+          verificationError: verificationMarker,
+        },
+        data: {
+          ...(typeof verifiedAmount === "number" &&
+          Number.isSafeInteger(verifiedAmount)
+            ? { verifiedAmount }
+            : {}),
+          verificationResponse:
+            JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
+          verifiedAt: new Date(),
+          verificationError:
+            `${SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX} Slip2Go reported success but returned incomplete or mismatched slip data. Provider evidence has been saved for manual review.`,
+        },
+      });
+      return jsonError("ข้อมูลสลิปที่ตรวจสอบได้ไม่ถูกต้อง รายการถูกพักไว้ตรวจสอบ", 422);
     }
 
     const verifiedAt = new Date();
 
     try {
       await prisma.$transaction(async (tx) => {
+        // Lock Order before touching Payment, matching the reservation/expiry
+        // lock order. If the deadline passed while Slip2Go was checking, do not
+        // auto-mark either record PAID; the catch path preserves evidence.
+        const lockedOrders = await tx.$queryRaw<Array<{ id: string }>>(
+          Prisma.sql`
+            SELECT "id"
+            FROM "orders"
+            WHERE "id" = ${payment.orderId}
+              AND "userId" = ${payment.order.userId}
+              AND "status" = 'PENDING'
+              AND "amount" = ${payment.amount}
+              AND "currency" = 'THB'
+              AND "expiresAt" > ${verifiedAt}
+            FOR UPDATE
+          `,
+        );
+
+        if (lockedOrders.length !== 1) {
+          throw new Error("PAYMENT_OR_ORDER_NO_LONGER_PENDING");
+        }
+
         const updatedPayment = await tx.payment.updateMany({
           where: {
             id: payment.id,
             orderId: payment.orderId,
             status: "PENDING",
+            verificationError: verificationMarker,
             amount: payment.amount,
             currency: "THB",
             expiresAt: { gt: verifiedAt },
-            order: {
-              status: "PENDING",
-              expiresAt: { gt: verifiedAt },
-            },
           },
           data: {
             status: "PAID",
@@ -312,6 +477,7 @@ export async function POST(request: Request) {
               JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
             verifiedAt,
             paidAt: verifiedAt,
+            verificationError: null,
           },
         });
 
@@ -352,6 +518,46 @@ export async function POST(request: Request) {
         );
       });
     } catch (error: unknown) {
+      // Slip2Go has already confirmed the slip at this point. If the local
+      // PAID transition lost a race with expiry or another order transition,
+      // preserve the provider response for manual reconciliation instead of
+      // losing the successful verification result. Do not grant entitlement
+      // or force either record back to PENDING/PAID here.
+      if (
+        error instanceof Error &&
+        [
+          "PAYMENT_OR_ORDER_NO_LONGER_PENDING",
+          "ORDER_ALREADY_PROCESSED",
+        ].includes(error.message)
+      ) {
+        try {
+          await prisma.payment.updateMany({
+            where: {
+              id: payment.id,
+              orderId: payment.orderId,
+              status: { in: ["PENDING", "EXPIRED"] },
+              verificationError: verificationMarker,
+            },
+            data: {
+              verifiedAmount,
+              verificationResponse:
+                JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
+              verifiedAt,
+              verificationError:
+                `${SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX} Slip2Go confirmed the slip, but the local payment/order state changed before the PAID transaction committed. Review the provider response before resolving this order.`,
+            },
+          });
+        } catch (evidenceError) {
+          // Keep the original transition error as the response cause. The
+          // provider result is still available in application logs if the
+          // evidence write itself fails.
+          console.error(
+            "Failed to persist successful Slip2Go verification for manual review:",
+            evidenceError,
+          );
+        }
+      }
+
       if (
         error instanceof Error &&
         error.message === "PAYMENT_OR_ORDER_NO_LONGER_PENDING"
@@ -376,7 +582,60 @@ export async function POST(request: Request) {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === "P2002"
       ) {
-        return jsonError("สลิปนี้ถูกบันทึกในระบบแล้ว", 409);
+        try {
+          await prisma.payment.updateMany({
+            where: {
+              id: payment.id,
+              orderId: payment.orderId,
+              status: { in: ["PENDING", "EXPIRED"] },
+              verificationError: verificationMarker,
+            },
+            data: {
+              verifiedAmount,
+              verificationResponse:
+                JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
+              verifiedAt,
+              verificationError:
+                `${SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX} Slip2Go confirmed a slip whose transaction reference conflicts with an existing record. Review both payments before resolving.`,
+            },
+          });
+        } catch (evidenceError) {
+          console.error(
+            "Failed to persist duplicate Slip2Go verification evidence:",
+            evidenceError,
+          );
+        }
+        return jsonError(
+          "สลิปนี้ถูกบันทึกในระบบแล้ว รายการถูกพักไว้ตรวจสอบ",
+          409,
+        );
+      }
+
+      // Any other local transaction failure after a positive Slip2Go response
+      // must also be preserved for manual review; never leave an ambiguous
+      // verification marker that could be mistaken for an active request.
+      try {
+        await prisma.payment.updateMany({
+          where: {
+            id: payment.id,
+            orderId: payment.orderId,
+            status: { in: ["PENDING", "EXPIRED"] },
+            verificationError: verificationMarker,
+          },
+          data: {
+            verifiedAmount,
+            verificationResponse:
+              JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
+            verifiedAt,
+            verificationError:
+              `${SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX} Slip2Go confirmed the slip, but a local transaction error prevented automatic confirmation. Review the provider response and entitlement state before resolving.`,
+          },
+        });
+      } catch (evidenceError) {
+        console.error(
+          "Failed to persist Slip2Go verification evidence after a local transaction error:",
+          evidenceError,
+        );
       }
 
       throw error;

@@ -10,7 +10,7 @@ type QuotaSummary = {
     granted: number;
     used: number;
     remaining: number;
-    resetsAt: string;
+    resetsAt: string | null;
   };
   purchased: {
     granted: number;
@@ -21,6 +21,7 @@ type QuotaSummary = {
 
 type SubscriptionInfo = {
   isFree: boolean;
+  freeClaimRequired?: boolean;
   subscription: {
     startsAt: string;
     endsAt: string;
@@ -208,8 +209,13 @@ export default function QuotaPage() {
             </strong>
           </div>
           <div className="vq-quota-plan-status">
-            {subscriptionInfo.isFree
-              ? "แพ็กเกจ FREE · ใช้งานได้ต่อเนื่อง"
+            {subscriptionInfo.freeClaimRequired ? (
+              <>
+                ต้องกดรับแพ็กเกจ FREE ก่อนใช้โควตารายเดือน{" "}
+                <Link href="/dashboard/billing">ไปหน้ารับสิทธิ์</Link>
+              </>
+            ) : subscriptionInfo.isFree
+              ? "แพ็กเกจ FREE · ใช้งานได้"
               : subscriptionInfo.subscription
                 ? `ใช้งานถึง ${formatDate(subscriptionInfo.subscription.endsAt)}`
                 : "ตรวจสอบสถานะสมาชิก"}
@@ -249,7 +255,13 @@ export default function QuotaPage() {
               </div>
               <div className="vq-quota-card-foot">
                 รีเซ็ตรอบถัดไป
-                <strong>{formatDate(summary.monthly.resetsAt)}</strong>
+                <strong>
+                  {summary.monthly.granted > 0
+                    ? summary.monthly.resetsAt
+                      ? formatDate(summary.monthly.resetsAt)
+                      : "ไม่ระบุวันรีเซ็ต"
+                    : "ยังไม่มีรอบที่ใช้งาน"}
+                </strong>
               </div>
             </article>
 

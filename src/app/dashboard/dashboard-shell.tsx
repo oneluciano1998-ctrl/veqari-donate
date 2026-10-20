@@ -1,7 +1,7 @@
-
 "use client";
 
 import { useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import LogoutButton from "./logout-button";
@@ -133,12 +133,23 @@ export default function DashboardShell({
           href="/dashboard"
           className="vq-dashboard-brand"
           onClick={closeMobileMenu}
+          aria-label="VEQARI Donate — ไปหน้าภาพรวม"
+          style={{ justifyContent: "center" }}
         >
-          <span className="vq-dashboard-brand-mark">V</span>
-          <span className="vq-dashboard-brand-copy">
-            <strong>VEQARI</strong>
-            <small>DONATE PLATFORM</small>
-          </span>
+          <Image
+            src="/images/veqari.png"
+            alt="VEQARI Donate — We Carry Creators Forward"
+            width={200}
+            height={133}
+            priority
+            style={{
+              display: "block",
+              width: "100%",
+              maxWidth: "150px",
+              height: "auto",
+              objectFit: "contain",
+            }}
+          />
         </Link>
 
         <div className="vq-dashboard-workspace">

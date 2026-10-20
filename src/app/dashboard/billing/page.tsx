@@ -44,7 +44,18 @@ type Order = {
   expiresAt: string;
   paidAt: string | null;
   createdAt: string;
+  productType?: "SUBSCRIPTION" | "QUOTA_PACK";
+  estimatedCycle?: {
+    startsAt: string;
+    endsAt: string;
+  } | null;
   payment: Payment | null;
+};
+
+type CyclePreview = {
+  startsAt: string;
+  endsAt: string;
+  actual: boolean;
 };
 
 type PaymentCheckout = {
@@ -140,6 +151,18 @@ function getStatusLabel(status: string) {
   }
 }
 
+function getDisplayOrderStatus(order: Order, now: number) {
+  if (order.status.toUpperCase() === "PENDING") {
+    const expiresAt = Date.parse(order.expiresAt);
+
+    if (!Number.isFinite(expiresAt) || expiresAt <= now) {
+      return "EXPIRED";
+    }
+  }
+
+  return order.status.toUpperCase();
+}
+
 function getPlanFeatures(features: unknown): string[] {
   if (Array.isArray(features)) {
     return features.filter(
@@ -176,11 +199,13 @@ export default function BillingPage() {
     manualActiveTab ?? (requestedTab === "quota-packs" ? "quota-packs" : "plans");
   const setActiveTab = setManualActiveTab;
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [currentTime, setCurrentTime] = useState(0);
 
   const [plans, setPlans] = useState<Plan[]>([]);
   const [quotaPacks, setQuotaPacks] = useState<Plan[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [checkout, setCheckout] = useState<PaymentCheckout | null>(null);
+  const [cyclePreview, setCyclePreview] = useState<CyclePreview | null>(null);
   const [slipFile, setSlipFile] = useState<File | null>(null);
   const [verifyingSlip, setVerifyingSlip] = useState(false);
   const [paymentError, setPaymentError] = useState("");
@@ -280,6 +305,14 @@ export default function BillingPage() {
     }
   }, []);
 
+  useEffect(() => {
+    const updateCurrentTime = () => setCurrentTime(Date.now());
+    updateCurrentTime();
+
+    const timer = window.setInterval(updateCurrentTime, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   // Schedule requests outside the synchronous effect body.
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -319,9 +352,41 @@ export default function BillingPage() {
     }
 
     if (plan.price <= 0) {
-      setActionMessage(
-        "แพ็กเกจ FREE พร้อมใช้งานโดยไม่ต้องชำระเงินหรือสร้างคำสั่งซื้อ",
-      );
+      if (plan.productType !== "SUBSCRIPTION" || plan.code !== "FREE") {
+        setActionMessage("ไม่สามารถรับสิทธิ์สำหรับแพ็กเกจนี้ได้");
+        return;
+      }
+
+      setCreatingPlanCode(plan.code);
+      setActionMessage("");
+      try {
+        const response = await fetch("/api/billing/subscription", {
+          method: "POST",
+          cache: "no-store",
+        });
+        const result = (await response.json()) as ApiResponse<{
+          startsAt: string;
+          nextQuotaResetAt: string;
+        }>;
+
+        if (!response.ok || !result.success || !result.data) {
+          throw new Error(result.error || "ไม่สามารถรับสิทธิ์ FREE ได้");
+        }
+
+        setActionMessage(
+          `รับสิทธิ์ FREE แล้ว เริ่ม ${formatDate(
+            result.data.startsAt,
+          )} · รอบโควตาถัดไป ${formatDate(result.data.nextQuotaResetAt)}`,
+        );
+      } catch (error: unknown) {
+        setActionMessage(
+          error instanceof Error
+            ? error.message
+            : "เกิดข้อผิดพลาดขณะรับสิทธิ์ FREE",
+        );
+      } finally {
+        setCreatingPlanCode(null);
+      }
       return;
     }
 
@@ -378,6 +443,11 @@ export default function BillingPage() {
       }
 
       setCheckout(paymentResult.data);
+      setCyclePreview(
+        result.data.estimatedCycle
+          ? { ...result.data.estimatedCycle, actual: false }
+          : null,
+      );
       setSlipFile(null);
       setPaymentError("");
       setPaymentMessage("");
@@ -400,6 +470,14 @@ export default function BillingPage() {
   const openOrderPayment = async (order: Order) => {
     if (order.status.toUpperCase() !== "PENDING" || openingPaymentFor) return;
 
+    if (
+      !Number.isFinite(Date.parse(order.expiresAt)) ||
+      Date.parse(order.expiresAt) <= Date.now()
+    ) {
+      setActionMessage("คำสั่งซื้อหมดอายุแล้ว กรุณาสร้างคำสั่งซื้อใหม่");
+      return;
+    }
+
     setOpeningPaymentFor(order.id);
     setActionMessage("");
     setPaymentError("");
@@ -418,6 +496,11 @@ export default function BillingPage() {
       }
 
       setCheckout(result.data);
+      setCyclePreview(
+        order.estimatedCycle
+          ? { ...order.estimatedCycle, actual: false }
+          : null,
+      );
       setSlipFile(null);
       setPaymentMessage("");
     } catch (error: unknown) {
@@ -433,6 +516,7 @@ export default function BillingPage() {
 
   const closeCheckout = () => {
     setCheckout(null);
+    setCyclePreview(null);
     setSlipFile(null);
     setPaymentError("");
     setPaymentMessage("");
@@ -492,12 +576,56 @@ export default function BillingPage() {
         throw new Error(result.error || "ไม่สามารถยืนยันสลิปได้");
       }
 
-      setPaymentMessage("ตรวจสอบและยืนยันการชำระเงินสำเร็จแล้ว");
+      let paymentMessage = "ตรวจสอบและยืนยันการชำระเงินสำเร็จแล้ว";
+      if (cyclePreview) {
+        try {
+          const subscriptionResponse = await fetch(
+            "/api/billing/subscription",
+            {
+              method: "GET",
+              cache: "no-store",
+            },
+          );
+          const subscriptionResult =
+            (await subscriptionResponse.json()) as ApiResponse<{
+              subscription: { startsAt: string; endsAt: string } | null;
+            }>;
+          const actualSubscription = subscriptionResult.data?.subscription;
+
+          if (
+            subscriptionResponse.ok &&
+            subscriptionResult.success &&
+            actualSubscription
+          ) {
+            setCyclePreview({
+              startsAt: actualSubscription.startsAt,
+              endsAt: actualSubscription.endsAt,
+              actual: true,
+            });
+            paymentMessage = `ชำระเงินสำเร็จ · รอบจริง ${formatDate(
+              actualSubscription.startsAt,
+            )} ถึง ${formatDate(actualSubscription.endsAt)}`;
+          } else {
+            console.error(
+              "Payment was verified, but the actual subscription cycle could not be loaded.",
+              subscriptionResult.error,
+            );
+          }
+        } catch (subscriptionError: unknown) {
+          console.error(
+            "Payment was verified, but the actual subscription cycle could not be loaded.",
+            subscriptionError,
+          );
+        }
+      }
+
+      setPaymentMessage(paymentMessage);
       setActionMessage("ชำระเงินสำเร็จ ระบบกำลังอัปเดตสถานะคำสั่งซื้อ");
       await loadOrders();
       setActiveTab("orders");
       setTimeout(() => {
         setCheckout(null);
+        setCyclePreview(null);
         setSlipFile(null);
         setPaymentMessage("");
       }, 1800);
@@ -513,18 +641,19 @@ export default function BillingPage() {
     }
   };
 
-  const filteredOrders = orders.filter(
-    (order) =>
-      statusFilter === "all" ||
-      order.status.toUpperCase() === statusFilter,
-  );
+  const filteredOrders = orders.filter((order) => {
+    const displayStatus = getDisplayOrderStatus(order, currentTime);
+    return statusFilter === "all" || displayStatus === statusFilter;
+  });
 
   const paidTotal = orders
     .filter((order) => order.status.toUpperCase() === "PAID")
     .reduce((total, order) => total + order.amount, 0);
 
   const pendingTotal = orders
-    .filter((order) => order.status.toUpperCase() === "PENDING")
+    .filter(
+      (order) => getDisplayOrderStatus(order, currentTime) === "PENDING",
+    )
     .reduce((total, order) => total + order.amount, 0);
 
   return (
@@ -656,6 +785,20 @@ export default function BillingPage() {
               <strong>{checkout.receiverName || "PromptPay"}</strong>
               <span>หมดอายุ</span>
               <strong>{formatDate(checkout.expiresAt)}</strong>
+              {cyclePreview ? (
+                <>
+                  <span>
+                    {cyclePreview.actual
+                      ? "รอบที่ยืนยันแล้ว"
+                      : "รอบที่คาดการณ์"}
+                  </span>
+                  <strong>
+                    {formatDate(cyclePreview.startsAt)}
+                    <br />
+                    ถึง {formatDate(cyclePreview.endsAt)}
+                  </strong>
+                </>
+              ) : null}
             </div>
 
             <label className="vq-billing-slip-upload">
@@ -871,15 +1014,17 @@ export default function BillingPage() {
                         onClick={() => void createOrder(plan)}
                       >
                         {busy
-                          ? "กำลังสร้างคำสั่งซื้อ..."
+                          ? plan.price === 0
+                            ? "กำลังรับสิทธิ์..."
+                            : "กำลังสร้างคำสั่งซื้อ..."
                           : plan.price === 0
-                            ? "แพ็กเกจฟรี"
+                            ? "กดรับสิทธิ์ FREE"
                             : "เลือกแพ็กเกจ"}
                       </button>
 
                       <small className="vq-billing-plan-footnote">
                         {plan.price === 0
-                          ? "แพ็กเกจ FREE พร้อมใช้งาน ไม่ต้องชำระเงิน"
+                          ? "ต้องกดรับเพื่อเริ่มรอบโควตา FREE"
                           : "การเลือกแพ็กเกจจะสร้าง Order และ QR สำหรับชำระเงิน"}
                       </small>
                     </article>
@@ -1040,51 +1185,55 @@ export default function BillingPage() {
                   </thead>
 
                   <tbody>
-                    {filteredOrders.map((order) => (
-                      <tr key={order.id}>
-                        <td>
-                          <strong>{order.orderNumber}</strong>
-                          <small>
-                            {order.payment?.id || "ยังไม่มีรายการชำระเงิน"}
-                          </small>
-                        </td>
+                    {filteredOrders.map((order) => {
+                      const displayStatus = getDisplayOrderStatus(order, currentTime);
 
-                        <td>{order.planName}</td>
-                        <td>{formatDate(order.createdAt)}</td>
+                      return (
+                        <tr key={order.id}>
+                          <td>
+                            <strong>{order.orderNumber}</strong>
+                            <small>
+                              {order.payment?.id || "ยังไม่มีรายการชำระเงิน"}
+                            </small>
+                          </td>
 
-                        <td>
-                          <strong className="vq-billing-table-amount">
-                            {formatCurrency(order.amount, order.currency)}
-                          </strong>
-                        </td>
+                          <td>{order.planName}</td>
+                          <td>{formatDate(order.createdAt)}</td>
 
-                        <td>
-                          <span
-                            className={`vq-billing-status is-${getStatusClass(order.status)}`}
-                          >
-                            {getStatusLabel(order.status)}
-                          </span>
-                        </td>
-                        <td>
-                          {order.status.toUpperCase() === "PENDING" ? (
-                            <button
-                              type="button"
-                              className="vq-billing-order-action"
-                              onClick={() => void openOrderPayment(order)}
-                              disabled={openingPaymentFor !== null}
+                          <td>
+                            <strong className="vq-billing-table-amount">
+                              {formatCurrency(order.amount, order.currency)}
+                            </strong>
+                          </td>
+
+                          <td>
+                            <span
+                              className={`vq-billing-status is-${getStatusClass(displayStatus)}`}
                             >
-                              {openingPaymentFor === order.id
-                                ? "กำลังเปิด..."
-                                : "ชำระเงินต่อ"}
-                            </button>
-                          ) : order.status.toUpperCase() === "PAID" ? (
-                            <span className="vq-billing-order-complete">สำเร็จ</span>
-                          ) : (
-                            <span className="vq-billing-order-unavailable">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                              {getStatusLabel(displayStatus)}
+                            </span>
+                          </td>
+                          <td>
+                            {displayStatus === "PENDING" ? (
+                              <button
+                                type="button"
+                                className="vq-billing-order-action"
+                                onClick={() => void openOrderPayment(order)}
+                                disabled={openingPaymentFor !== null}
+                              >
+                                {openingPaymentFor === order.id
+                                  ? "กำลังเปิด..."
+                                  : "ชำระเงินต่อ"}
+                              </button>
+                            ) : displayStatus === "PAID" ? (
+                              <span className="vq-billing-order-complete">สำเร็จ</span>
+                            ) : (
+                              <span className="vq-billing-order-unavailable">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
 

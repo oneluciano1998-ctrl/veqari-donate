@@ -2,6 +2,7 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { recordFreeEntitlementActivity } from "@/lib/quota";
 import DashboardShell from "./dashboard-shell";
 import "./dashboard-layout.css";
 
@@ -19,6 +20,8 @@ export default async function DashboardLayout({
   if (!session) {
     redirect("/login");
   }
+
+  await recordFreeEntitlementActivity(session.user.id);
 
   return (
     <DashboardShell

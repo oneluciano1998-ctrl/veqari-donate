@@ -1,4 +1,4 @@
-
+import Link from "next/link";
 import "./dashboard-overview.css";
 
 const overviewCards = [
@@ -20,7 +20,7 @@ const overviewCards = [
     icon: "▣",
     label: "Widget OBS",
     value: "ยังไม่ตั้งค่า",
-    detail: "หน้าจัดการ Widget ยังอยู่ระหว่างพัฒนา",
+    detail: "รอเชื่อมต่อข้อมูล Widget จริง",
     tone: "purple",
   },
   {
@@ -39,23 +39,26 @@ const quickActions = [
     title: "ตั้งค่าหน้าโดเนท",
     description:
       "จัดเตรียมหน้ารับการสนับสนุนสำหรับผู้ชมของคุณ",
-    status: "เร็ว ๆ นี้",
+    href: "/dashboard/donation-page",
+    actionLabel: "เปิดหน้าตั้งค่า",
   },
   {
     number: "02",
     icon: "▣",
     title: "จัดการ Widget OBS",
     description:
-      "เตรียม Widget สำหรับแสดงการแจ้งเตือนขณะสตรีม",
-    status: "เร็ว ๆ นี้",
+      "จัดการประเภท Widget และตรวจสอบหน้าตั้งค่าเบื้องต้น",
+    href: "/dashboard/widgets",
+    actionLabel: "เปิดหน้า Widget",
   },
   {
     number: "03",
     icon: "▤",
     title: "ดูประวัติการสนับสนุน",
     description:
-      "ตรวจสอบรายการโดเนทและข้อความจากผู้สนับสนุน",
-    status: "เร็ว ๆ นี้",
+      "ตรวจสอบรายการตัวอย่างและข้อความจากผู้สนับสนุน",
+    href: "/dashboard/donors",
+    actionLabel: "เปิดประวัติ",
   },
 ];
 
@@ -156,9 +159,11 @@ export default function DashboardPage() {
 
         <div className="vq-overview-actions">
           {quickActions.map((action) => (
-            <article
+            <Link
               className="vq-overview-action"
+              href={action.href}
               key={action.number}
+              aria-label={`${action.title} — ${action.actionLabel}`}
             >
               <div className="vq-overview-action-top">
                 <span className="vq-overview-action-icon">
@@ -175,10 +180,10 @@ export default function DashboardPage() {
               <p>{action.description}</p>
 
               <div className="vq-overview-action-footer">
-                <span>{action.status}</span>
+                <span>{action.actionLabel}</span>
                 <span aria-hidden="true">↗</span>
               </div>
-            </article>
+            </Link>
           ))}
         </div>
       </section>
@@ -189,9 +194,10 @@ export default function DashboardPage() {
         <div>
           <h2>พื้นที่จัดการกำลังพัฒนา</h2>
           <p>
-            ขณะนี้หน้า Dashboard และโครงสร้างเมนูกำลังถูกจัดเตรียม
-            ข้อมูลยอดโดเนท ผู้สนับสนุน และแพ็กเกจจะแสดงเมื่อเชื่อมต่อ
-            ระบบที่เกี่ยวข้องเรียบร้อยแล้ว
+            คุณสามารถเปิดหน้าตั้งค่าหน้าโดเนท หน้าจัดการ Widget OBS
+            และประวัติการสนับสนุนได้แล้ว
+            อย่างไรก็ตาม ข้อมูลยอดโดเนท ผู้สนับสนุน และแพ็กเกจ
+            จะแสดงผลจริงเมื่อเชื่อมต่อระบบที่เกี่ยวข้องเรียบร้อยแล้ว
           </p>
         </div>
       </section>

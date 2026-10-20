@@ -108,6 +108,10 @@ model User {
   quotaBuckets            QuotaBucket[]
   quotaOperations         QuotaOperation[]
   quotaLedgerEntries      QuotaLedger[]
+  freeEntitlements        FreeEntitlement[]
+
+  // หน้าหลักโดเนทหนึ่งหน้าต่อหนึ่งบัญชี
+  donationPageSetting DonationPageSetting?
 
   @@map("user")
 }
@@ -168,15 +172,15 @@ model Plan {
   description String?
   price       Int
   currency    String   @default("THB")
-  interval          String      @default("MONTH")
-  isActive          Boolean     @default(true)
-  features          Json?
-  productType       ProductType @default(SUBSCRIPTION)
-  monthlyQuota      Int         @default(0)
-  quotaAmount       Int         @default(0)
-  durationMonths    Int         @default(1)
-  createdAt         DateTime    @default(now())
-  updatedAt         DateTime    @updatedAt
+  interval    String   @default("MONTH")
+  isActive    Boolean  @default(true)
+  features    Json?
+  productType ProductType @default(SUBSCRIPTION)
+  monthlyQuota Int    @default(0)
+  quotaAmount  Int    @default(0)
+  durationMonths Int  @default(1)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   orders        Order[]
   subscriptions Subscription[]
@@ -186,11 +190,11 @@ model Plan {
 }
 
 model Order {
-  id          String      @id @default(cuid())
-  orderNumber String      @unique
-  userId      String
-  planId      String
-  planName    String
+  id                     String      @id @default(cuid())
+  orderNumber            String      @unique
+  userId                 String
+  planId                 String
+  planName               String
   amount                 Int
   currency               String      @default("THB")
   status                 OrderStatus @default(PENDING)
@@ -335,14 +339,30 @@ model Subscription {
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
 
-  user        User         @relation(fields: [userId], references: [id], onDelete: Restrict)
-  plan        Plan         @relation(fields: [planId], references: [id], onDelete: Restrict)
-  sourceOrder Order        @relation(fields: [sourceOrderId], references: [id], onDelete: Restrict)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  plan         Plan         @relation(fields: [planId], references: [id], onDelete: Restrict)
+  sourceOrder  Order        @relation(fields: [sourceOrderId], references: [id], onDelete: Restrict)
   quotaBuckets QuotaBucket[]
 
   @@index([userId, status, endsAt])
   @@index([planId])
   @@map("subscriptions")
+}
+
+model FreeEntitlement {
+  id             String    @id @default(cuid())
+  userId         String
+  startedAt      DateTime
+  lastActivityAt DateTime
+  quotaPerCycle  Int
+  endedAt        DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, endedAt, startedAt])
+  @@map("free_entitlements")
 }
 
 model QuotaBucket {
@@ -360,10 +380,10 @@ model QuotaBucket {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
-  user           User            @relation(fields: [userId], references: [id], onDelete: Restrict)
-  subscription   Subscription?   @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
-  sourceOrder    Order?          @relation(fields: [sourceOrderId], references: [id], onDelete: Restrict)
-  ledgerEntries  QuotaLedger[]
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  subscription  Subscription?  @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  sourceOrder   Order?         @relation(fields: [sourceOrderId], references: [id], onDelete: Restrict)
+  ledgerEntries QuotaLedger[]
 
   @@index([userId, type, expiresAt])
   @@index([subscriptionId])
@@ -372,18 +392,18 @@ model QuotaBucket {
 }
 
 model QuotaOperation {
-  id             String                @id @default(cuid())
+  id             String               @id @default(cuid())
   userId         String
-  idempotencyKey String                @unique
+  idempotencyKey String               @unique
   type           QuotaOperationType
-  status         QuotaOperationStatus  @default(COMPLETED)
+  status         QuotaOperationStatus @default(COMPLETED)
   referenceType  String?
   referenceId    String?
   metadata       Json?
-  createdAt      DateTime              @default(now())
-  updatedAt      DateTime              @updatedAt
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
 
-  user          User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  user          User         @relation(fields: [userId], references: [id], onDelete: Restrict)
   ledgerEntries QuotaLedger[]
 
   @@index([userId, createdAt])
@@ -392,7 +412,7 @@ model QuotaOperation {
 }
 
 model QuotaLedger {
-  id            String         @id @default(cuid())
+  id            String          @id @default(cuid())
   userId        String
   bucketId      String
   operationId   String
@@ -401,7 +421,7 @@ model QuotaLedger {
   balanceAfter  Int
   referenceType String?
   referenceId   String?
-  createdAt     DateTime       @default(now())
+  createdAt     DateTime        @default(now())
 
   user      User           @relation(fields: [userId], references: [id], onDelete: Restrict)
   bucket    QuotaBucket    @relation(fields: [bucketId], references: [id], onDelete: Restrict)
@@ -412,4 +432,22 @@ model QuotaLedger {
   @@index([bucketId, createdAt])
   @@index([referenceType, referenceId])
   @@map("quota_ledger")
+}
+
+// VEQARI Donate: หน้าหลักโดเนทหนึ่งหน้าต่อหนึ่งบัญชี
+model DonationPageSetting {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  slug           String   @unique
+  displayName    String   @default("VEQARI Creator")
+  welcomeMessage String   @default("ขอบคุณที่สนับสนุนและเป็นส่วนหนึ่งของการเดินทางครั้งนี้ 💙") @db.Text
+  presetId       String   @default("neon")
+  minimumAmount  Int      @default(20)
+  showMessage    Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("donation_page_settings")
 }
