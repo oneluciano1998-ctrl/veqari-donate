@@ -1,9 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { Prisma } from "@/generated/prisma/client";
-
-import { auth } from "@/lib/auth";
+import { getAuthorizationPrincipal } from "@/lib/authorization";
+import { parseBillingDocumentInput } from "@/lib/billing-document-input";
 import { prisma } from "@/lib/prisma";
 import { addBangkokCalendarMonths } from "@/lib/quota";
 
@@ -21,8 +21,89 @@ const SLIP_VERIFICATION_MANUAL_REVIEW_PREFIX =
 const TRANSACTION_MAX_WAIT_MS = 10_000;
 const TRANSACTION_TIMEOUT_MS = 10_000;
 
+const IDEMPOTENCY_KEY_MIN_LENGTH = 16;
+const IDEMPOTENCY_KEY_MAX_LENGTH = 128;
+
+function hashValue(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "P2002"
+  );
+}
+
+function buildOrderResponse(order: {
+  id: string;
+  orderNumber: string;
+  planId: string;
+  planName: string;
+  amount: number;
+  currency: string;
+  status: string;
+  expiresAt: Date;
+  productType: "SUBSCRIPTION" | "QUOTA_PACK";
+  monthlyQuotaSnapshot: number;
+  quotaAmountSnapshot: number;
+  durationMonthsSnapshot: number;
+  createdAt: Date;
+}) {
+  const estimatedCycle =
+    order.productType === "SUBSCRIPTION"
+      ? {
+          startsAt: order.createdAt,
+          endsAt: addBangkokCalendarMonths(
+            order.createdAt,
+            order.durationMonthsSnapshot,
+          ),
+        }
+      : null;
+
+  return {
+    id: order.id,
+    orderNumber: order.orderNumber,
+    planId: order.planId,
+    planName: order.planName,
+    amount: order.amount,
+    currency: order.currency,
+    status: order.status,
+    expiresAt: order.expiresAt,
+    productType: order.productType,
+    monthlyQuotaSnapshot: order.monthlyQuotaSnapshot,
+    quotaAmountSnapshot: order.quotaAmountSnapshot,
+    durationMonthsSnapshot: order.durationMonthsSnapshot,
+    createdAt: order.createdAt,
+    estimatedCycle,
+  };
+}
+
+function jsonOrderResponse(
+  order: Parameters<typeof buildOrderResponse>[0],
+  status: number,
+  replayed = false,
+) {
+  return NextResponse.json(
+    {
+      success: true,
+      data: buildOrderResponse(order),
+    },
+    {
+      status,
+      headers: {
+        ...NO_STORE_HEADERS,
+        ...(replayed ? { "Idempotency-Replayed": "true" } : {}),
+      },
+    },
+  );
+}
+
 type CreateOrderBody = {
   planCode?: unknown;
+  document?: unknown;
 };
 
 function createOrderNumber(): string {
@@ -174,20 +255,16 @@ async function expireEligibleOrders(userId: string, now: Date): Promise<void> {
 // GET: Retrieve the current user's order history and expire safe stale orders.
 export async function GET() {
   try {
-    const session = await auth.api.getSession({
-      headers: await headers(),
-    });
-
-    if (!session?.user?.id) {
+    const principal = await getAuthorizationPrincipal(await headers());
+    if (!principal) {
       return jsonError("กรุณาเข้าสู่ระบบ", 401);
     }
 
     const now = new Date();
-    await expireEligibleOrders(session.user.id, now);
-
+    await expireEligibleOrders(principal.userId, now);
     const orders = await prisma.order.findMany({
       where: {
-        userId: session.user.id,
+        userId: principal.userId,
       },
       select: {
         id: true,
@@ -260,15 +337,21 @@ export async function GET() {
   }
 }
 
-// POST: Create an order using the server-side plan price.
+// POST: Create an order using server-side plan data and an idempotency key.
 export async function POST(request: Request) {
   try {
-    const session = await auth.api.getSession({
-      headers: await headers(),
-    });
-
-    if (!session?.user?.id) {
+    const principal = await getAuthorizationPrincipal(await headers());
+    if (!principal) {
       return jsonError("กรุณาเข้าสู่ระบบก่อนสร้างคำสั่งซื้อ", 401);
+    }
+
+    const idempotencyKey = request.headers.get("Idempotency-Key")?.trim() ?? "";
+    if (
+      idempotencyKey.length < IDEMPOTENCY_KEY_MIN_LENGTH ||
+      idempotencyKey.length > IDEMPOTENCY_KEY_MAX_LENGTH ||
+      !/^[A-Za-z0-9._:-]+$/.test(idempotencyKey)
+    ) {
+      return jsonError("คำขอสร้างคำสั่งซื้อไม่มี Idempotency Key ที่ถูกต้อง", 400);
     }
 
     let body: CreateOrderBody;
@@ -287,9 +370,59 @@ export async function POST(request: Request) {
       return jsonError("กรุณาระบุแพ็กเกจที่ต้องการซื้อ", 400);
     }
 
+    const billingDocument = parseBillingDocumentInput(body.document);
+    if (!billingDocument.success) {
+      return jsonError(billingDocument.message, 400);
+    }
+
+    const normalizedPlanCode = body.planCode.trim();
+    const idempotencyKeyHash = hashValue(idempotencyKey);
+    const requestFingerprint = hashValue(
+      JSON.stringify({
+        planCode: normalizedPlanCode,
+        document: billingDocument.data,
+      }),
+    );
+
+    const existingOrder = await prisma.order.findUnique({
+      where: {
+        userId_idempotencyKeyHash: {
+          userId: principal.userId,
+          idempotencyKeyHash,
+        },
+      },
+      select: {
+        id: true,
+        orderNumber: true,
+        planId: true,
+        planName: true,
+        amount: true,
+        currency: true,
+        status: true,
+        expiresAt: true,
+        productType: true,
+        monthlyQuotaSnapshot: true,
+        quotaAmountSnapshot: true,
+        durationMonthsSnapshot: true,
+        createdAt: true,
+        requestFingerprint: true,
+      },
+    });
+
+    if (existingOrder) {
+      if (existingOrder.requestFingerprint !== requestFingerprint) {
+        return jsonError(
+          "Idempotency Key นี้ถูกใช้กับข้อมูลคำสั่งซื้ออื่นแล้ว กรุณาเริ่มรายการใหม่",
+          409,
+        );
+      }
+
+      return jsonOrderResponse(existingOrder, 200, true);
+    }
+
     const plan = await prisma.plan.findFirst({
       where: {
-        code: body.planCode.trim(),
+        code: normalizedPlanCode,
         isActive: true,
       },
       select: {
@@ -329,53 +462,102 @@ export async function POST(request: Request) {
       now.getTime() + ORDER_EXPIRY_MINUTES * 60 * 1000,
     );
 
-    const order = await prisma.order.create({
-      data: {
-        orderNumber: createOrderNumber(),
-        userId: session.user.id,
-        planId: plan.id,
-        planName: plan.name,
-        amount: plan.price,
-        currency: plan.currency,
-        status: "PENDING",
-        expiresAt,
-        productType: plan.productType,
-        monthlyQuotaSnapshot: plan.monthlyQuota,
-        quotaAmountSnapshot: plan.quotaAmount,
-        durationMonthsSnapshot: plan.durationMonths,
+    const createOrderData = {
+      orderNumber: createOrderNumber(),
+      userId: principal.userId,
+      planId: plan.id,
+      planName: plan.name,
+      amount: plan.price,
+      currency: plan.currency,
+      status: "PENDING" as const,
+      expiresAt,
+      productType: plan.productType,
+      monthlyQuotaSnapshot: plan.monthlyQuota,
+      quotaAmountSnapshot: plan.quotaAmount,
+      durationMonthsSnapshot: plan.durationMonths,
+      idempotencyKeyHash,
+      requestFingerprint,
+      billingDocumentRequest: {
+        create: {
+          userId: principal.userId,
+          documentType: "RECEIPT" as const,
+          buyerType: billingDocument.data.buyerType,
+          buyerName: billingDocument.data.buyerName,
+          buyerEmail: billingDocument.data.buyerEmail,
+          buyerAddress: billingDocument.data.buyerAddress,
+          taxId: billingDocument.data.taxId,
+          branchCode: billingDocument.data.branchCode,
+          status: "REQUESTED" as const,
+        },
       },
-      select: {
-        id: true,
-        orderNumber: true,
-        planId: true,
-        planName: true,
-        amount: true,
-        currency: true,
-        status: true,
-        expiresAt: true,
-        productType: true,
-        monthlyQuotaSnapshot: true,
-        quotaAmountSnapshot: true,
-        durationMonthsSnapshot: true,
-        createdAt: true,
-      },
-    });
+    };
 
-    const estimatedCycle =
-      order.productType === "SUBSCRIPTION"
-        ? {
-            startsAt: now,
-            endsAt: addBangkokCalendarMonths(now, order.durationMonthsSnapshot),
-          }
-        : null;
+    let order: Parameters<typeof buildOrderResponse>[0];
+    try {
+      order = await prisma.order.create({
+        data: createOrderData,
+        select: {
+          id: true,
+          orderNumber: true,
+          planId: true,
+          planName: true,
+          amount: true,
+          currency: true,
+          status: true,
+          expiresAt: true,
+          productType: true,
+          monthlyQuotaSnapshot: true,
+          quotaAmountSnapshot: true,
+          durationMonthsSnapshot: true,
+          createdAt: true,
+        },
+      });
+    } catch (error: unknown) {
+      if (!isUniqueConstraintError(error)) {
+        throw error;
+      }
 
-    return NextResponse.json(
-      {
-        success: true,
-        data: { ...order, estimatedCycle },
-      },
-      { status: 201, headers: NO_STORE_HEADERS },
-    );
+      // A concurrent request with the same key may have won the unique-index race.
+      const racedOrder = await prisma.order.findUnique({
+        where: {
+          userId_idempotencyKeyHash: {
+            userId: principal.userId,
+            idempotencyKeyHash,
+          },
+        },
+        select: {
+          id: true,
+          orderNumber: true,
+          planId: true,
+          planName: true,
+          amount: true,
+          currency: true,
+          status: true,
+          expiresAt: true,
+          productType: true,
+          monthlyQuotaSnapshot: true,
+          quotaAmountSnapshot: true,
+          durationMonthsSnapshot: true,
+          createdAt: true,
+          requestFingerprint: true,
+        },
+      });
+
+      if (!racedOrder) {
+        throw error;
+      }
+
+      if (racedOrder.requestFingerprint !== requestFingerprint) {
+        return jsonError(
+          "Idempotency Key นี้ถูกใช้กับข้อมูลคำสั่งซื้ออื่นแล้ว กรุณาเริ่มรายการใหม่",
+          409,
+        );
+      }
+
+      return jsonOrderResponse(racedOrder, 200, true);
+    }
+
+    return jsonOrderResponse(order, 201);
   } catch (error: unknown) {
     console.error("Failed to create billing order:", error);
     return jsonError("ไม่สามารถสร้างคำสั่งซื้อได้ในขณะนี้", 500);

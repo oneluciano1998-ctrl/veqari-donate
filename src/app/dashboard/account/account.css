@@ -1,0 +1,328 @@
+
+/* =========================================================
+   VEQARI Donate — Account Page
+   Dark Premium / Subtle Neon
+   File: src/app/dashboard/account/account.css
+   ========================================================= */
+
+.vq-account {
+  --vq-account-surface: rgba(21, 29, 52, 0.58);
+  --vq-account-surface-soft: rgba(255, 255, 255, 0.025);
+  --vq-account-line: rgba(113, 143, 255, 0.18);
+  --vq-account-line-strong: rgba(113, 143, 255, 0.3);
+  --vq-account-accent: #8eaaff;
+  --vq-account-muted: var(--vqa-muted, #9aa8c4);
+  --vq-account-text: var(--vqa-text, #edf2ff);
+
+  width: 100%;
+  color: var(--vq-account-text);
+}
+
+.vq-account,
+.vq-account *,
+.vq-account *::before,
+.vq-account *::after {
+  box-sizing: border-box;
+}
+
+/* Page heading */
+
+.vq-account-heading {
+  margin-bottom: 25px;
+}
+
+.vq-account-eyebrow,
+.vq-account-kicker {
+  margin: 0 0 8px;
+  color: #8eafff;
+  font-size: 9px;
+  font-weight: 750;
+  letter-spacing: 1.4px;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+
+.vq-account-heading h1 {
+  margin: 0;
+  color: var(--vq-account-text);
+  font-size: clamp(25px, 3vw, 32px);
+  font-weight: 800;
+  letter-spacing: -0.6px;
+  line-height: 1.4;
+}
+
+.vq-account-intro {
+  max-width: 680px;
+  margin: 9px 0 0;
+  color: var(--vq-account-muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+/* Account summary */
+
+.vq-account-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 24px;
+  border: 1px solid var(--vq-account-line-strong);
+  border-radius: 14px;
+  background:
+    radial-gradient(
+      circle at 100% 0%,
+      rgba(82, 112, 255, 0.12),
+      transparent 42%
+    ),
+    var(--vq-account-surface);
+}
+
+.vq-account-summary-main {
+  min-width: 0;
+}
+
+.vq-account-summary-label {
+  color: #9daee8;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+}
+
+.vq-account-summary h2 {
+  overflow-wrap: anywhere;
+  margin: 7px 0 4px;
+  color: var(--vq-account-text);
+  font-size: 20px;
+  font-weight: 750;
+  line-height: 1.45;
+}
+
+.vq-account-summary p {
+  overflow-wrap: anywhere;
+  margin: 0;
+  color: var(--vq-account-muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+/* Account status */
+
+.vq-account-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.vq-account-status-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.vq-account-status.is-active,
+.vq-account-positive {
+  color: #80efc9;
+}
+
+.vq-account-status.is-active {
+  border-color: rgba(72, 226, 176, 0.28);
+  background: rgba(72, 226, 176, 0.07);
+}
+
+.vq-account-status.is-suspended,
+.vq-account-field strong.is-suspended {
+  color: #ff9eae;
+}
+
+.vq-account-status.is-suspended {
+  border-color: rgba(255, 120, 145, 0.3);
+  background: rgba(255, 120, 145, 0.08);
+}
+
+/* Content sections */
+
+.vq-account-section {
+  margin-top: 30px;
+}
+
+.vq-account-section-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 15px;
+  margin-bottom: 15px;
+}
+
+.vq-account-kicker {
+  margin-bottom: 6px;
+}
+
+.vq-account-section-heading h2 {
+  margin: 0;
+  color: var(--vq-account-text);
+  font-size: 19px;
+  font-weight: 750;
+  line-height: 1.45;
+}
+
+/* Read-only information */
+
+.vq-account-readonly {
+  padding: 6px 9px;
+  border: 1px solid rgba(113, 143, 255, 0.22);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--vq-account-muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.vq-account-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px;
+}
+
+.vq-account-field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 18px;
+  border: 1px solid var(--vq-account-line);
+  border-radius: 11px;
+  background: var(--vq-account-surface-soft);
+}
+
+.vq-account-field > span {
+  color: var(--vq-account-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.vq-account-field strong {
+  max-width: 100%;
+  color: var(--vq-account-text);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.vq-account-field small {
+  color: #8795b4;
+  font-size: 10px;
+  letter-spacing: 0.2px;
+  line-height: 1.6;
+}
+
+.vq-account-field .vq-account-positive {
+  color: #80efc9;
+}
+
+.vq-account-field .vq-account-pending {
+  color: #f5d394;
+}
+
+.vq-account-field .vq-account-id {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+/* Suspension notice */
+
+.vq-account-footnote {
+  margin: 25px 0 0;
+  padding: 14px 16px;
+  border: 1px solid rgba(41, 220, 255, 0.18);
+  border-radius: 9px;
+  background: rgba(41, 220, 255, 0.035);
+  color: var(--vq-account-muted);
+  font-size: 11px;
+  line-height: 1.8;
+}
+
+.vq-account-footnote strong {
+  color: var(--vq-account-text);
+  font-weight: 700;
+}
+
+/* Empty state */
+
+.vq-account-empty {
+  padding: 24px;
+  border: 1px solid var(--vq-account-line);
+  border-radius: 12px;
+  background: var(--vq-account-surface-soft);
+  color: var(--vq-account-muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+.vq-account-empty h1 {
+  margin: 0 0 8px;
+  color: var(--vq-account-text);
+  font-size: 18px;
+  font-weight: 750;
+}
+
+/* Responsive layout */
+
+@media (max-width: 720px) {
+  .vq-account-summary {
+    align-items: flex-start;
+    flex-direction: column;
+    padding: 20px;
+  }
+
+  .vq-account-status {
+    align-self: flex-start;
+  }
+
+  .vq-account-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .vq-account-field {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 480px) {
+  .vq-account-heading {
+    margin-bottom: 20px;
+  }
+
+  .vq-account-heading h1 {
+    font-size: 25px;
+  }
+
+  .vq-account-section {
+    margin-top: 25px;
+  }
+
+  .vq-account-section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .vq-account-summary h2 {
+    font-size: 18px;
+  }
+}

@@ -7,6 +7,36 @@ datasource db {
   provider = "postgresql"
 }
 
+enum PlatformRole {
+  OWNER
+  ADMIN
+  CREATOR
+}
+
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum AuditActorType {
+  USER
+  DBA
+  SYSTEM
+}
+
+enum AuditResult {
+  SUCCESS
+  FAILURE
+}
+
+enum AuditValue {
+  OWNER
+  ADMIN
+  CREATOR
+  ACTIVE
+  SUSPENDED
+}
+
 enum OrderStatus {
   PENDING
   PAID
@@ -30,8 +60,21 @@ enum PaymentStatus {
 enum BillingDocumentType {
   NONE
   RECEIPT
+  CASH_BILL
   TAX_INVOICE
   WITHHOLDING_TAX
+}
+
+enum BillingBuyerType {
+  INDIVIDUAL
+  COMPANY
+}
+
+enum BillingRevenueCategory {
+  COMPANY_SUBSCRIPTION
+  COMPANY_QUOTA_PACK
+  PLATFORM_FEE
+  CREATOR_DONATION
 }
 
 enum BillingDocumentStatus {
@@ -46,6 +89,20 @@ enum EmailDeliveryStatus {
   PENDING
   SENT
   FAILED
+  PROCESSING
+}
+
+enum EmailDeliveryType {
+  TRANSACTION_RECEIPT
+  DAILY_SUMMARY
+  MONTHLY_SUMMARY
+  COMPANY_TRANSACTION_REPORT
+}
+
+enum EmailRecipientType {
+  CUSTOMER
+  COMPANY
+  LEGACY
 }
 
 enum ProductType {
@@ -86,19 +143,79 @@ enum QuotaLedgerType {
   EXPIRE
 }
 
+enum PromptPayType {
+  PHONE
+  NATIONAL_ID
+  EWALLET
+}
+
+enum PaymentProfileVerificationStatus {
+  SELF_ATTESTED
+  PROVIDER_VERIFIED
+  REJECTED
+}
+
+enum PaymentProfileStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum DonationStatus {
+  PENDING_PAYMENT
+  VERIFYING
+  PAID
+  EXPIRED
+  REVIEW_REQUIRED
+  CANCELLED
+}
+
+enum DonationPaymentStatus {
+  PENDING
+  VERIFYING
+  VERIFIED
+  FAILED
+  EXPIRED
+  REVIEW_REQUIRED
+}
+
+enum VerificationAttemptStatus {
+  PROCESSING
+  VERIFIED
+  REJECTED
+  DUPLICATE
+  RETRYABLE_ERROR
+  PERMANENT_ERROR
+  UNKNOWN
+}
+
+enum DonationOutboxStatus {
+  PENDING
+  PROCESSING
+  DELIVERED
+  FAILED
+}
+
 model User {
-  id              String    @id
-  name            String
-  email           String    @unique
-  emailVerified   Boolean   @default(false)
-  image           String?
-  username        String?   @unique
-  displayUsername String?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  id                String        @id
+  name              String
+  email             String        @unique
+  role              PlatformRole  @default(CREATOR)
+  accountStatus     AccountStatus @default(ACTIVE)
+  suspendedAt       DateTime?
+  suspendedByUserId String?
+  emailVerified     Boolean       @default(false)
+  image             String?
+  username          String?       @unique
+  displayUsername   String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
 
   sessions Session[]
   accounts Account[]
+
+  followers Follow[] @relation("FollowFollowers")
+  following Follow[] @relation("FollowCreators")
 
   orders                  Order[]
   billingDocumentRequests BillingDocumentRequest[]
@@ -110,8 +227,13 @@ model User {
   quotaLedgerEntries      QuotaLedger[]
   freeEntitlements        FreeEntitlement[]
 
+  loginSecurityState  LoginSecurityState?
+  loginSecurityEvents LoginSecurityEvent[]
+
   // หน้าหลักโดเนทหนึ่งหน้าต่อหนึ่งบัญชี
-  donationPageSetting DonationPageSetting?
+  donationPageSetting    DonationPageSetting?
+  streamerPaymentProfile StreamerPaymentProfile?
+  createdDonations       Donation[]              @relation("DonationCreator")
 
   @@map("user")
 }
@@ -166,21 +288,21 @@ model Verification {
 }
 
 model Plan {
-  id          String   @id @default(cuid())
-  code        String   @unique
-  name        String
-  description String?
-  price       Int
-  currency    String   @default("THB")
-  interval    String   @default("MONTH")
-  isActive    Boolean  @default(true)
-  features    Json?
-  productType ProductType @default(SUBSCRIPTION)
-  monthlyQuota Int    @default(0)
-  quotaAmount  Int    @default(0)
-  durationMonths Int  @default(1)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id             String      @id @default(cuid())
+  code           String      @unique
+  name           String
+  description    String?
+  price          Int
+  currency       String      @default("THB")
+  interval       String      @default("MONTH")
+  isActive       Boolean     @default(true)
+  features       Json?
+  productType    ProductType @default(SUBSCRIPTION)
+  monthlyQuota   Int         @default(0)
+  quotaAmount    Int         @default(0)
+  durationMonths Int         @default(1)
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
 
   orders        Order[]
   subscriptions Subscription[]
@@ -206,18 +328,21 @@ model Order {
   monthlyQuotaSnapshot   Int         @default(0)
   quotaAmountSnapshot    Int         @default(0)
   durationMonthsSnapshot Int         @default(1)
+  idempotencyKeyHash     String?     @db.VarChar(64)
+  requestFingerprint     String?     @db.VarChar(64)
   createdAt              DateTime    @default(now())
   updatedAt              DateTime    @updatedAt
 
-  user                   User                   @relation(fields: [userId], references: [id], onDelete: Restrict)
-  plan                   Plan                   @relation(fields: [planId], references: [id], onDelete: Restrict)
+  user                   User                    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  plan                   Plan                    @relation(fields: [planId], references: [id], onDelete: Restrict)
   payments               Payment[]
   subscription           Subscription?
   quotaBuckets           QuotaBucket[]
   billingDocumentRequest BillingDocumentRequest?
-  billingDocument        BillingDocument?
+  billingDocuments       BillingDocument[]
   emailDeliveryLogs      EmailDeliveryLog[]
 
+  @@unique([userId, idempotencyKeyHash])
   @@index([userId, createdAt])
   @@index([status, expiresAt])
   @@map("orders")
@@ -249,10 +374,10 @@ model Payment {
 
   order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
 
-  @@index([orderId, createdAt])
-  @@index([status, expiresAt])
   @@unique([provider, providerTransactionId])
   @@unique([provider, slipReference])
+  @@index([orderId, createdAt])
+  @@index([status, expiresAt])
   @@map("payments")
 }
 
@@ -261,12 +386,14 @@ model BillingDocumentRequest {
   orderId             String                @unique
   userId              String
   documentType        BillingDocumentType
+  buyerType           BillingBuyerType?
   buyerName           String
   buyerEmail          String
   buyerAddress        String?               @db.Text
   taxId               String?
   branchCode          String?
-  withholdingTaxNotes String?                @db.Text
+  withholdingTaxNotes String?               @db.Text
+  confirmedAt         DateTime?
   status              BillingDocumentStatus @default(REQUESTED)
   createdAt           DateTime              @default(now())
   updatedAt           DateTime              @updatedAt
@@ -280,26 +407,95 @@ model BillingDocumentRequest {
 }
 
 model BillingDocument {
-  id                String                @id @default(cuid())
-  orderId           String                @unique
-  userId            String
-  documentType      BillingDocumentType
-  documentNumber    String?               @unique
-  status            BillingDocumentStatus @default(REQUESTED)
-  fileUrl           String?               @db.Text
-  recipientEmail    String
-  issuedAt          DateTime?
-  emailSentAt       DateTime?
-  emailDeliveryLogs EmailDeliveryLog[]
-  createdAt         DateTime              @default(now())
-  updatedAt         DateTime              @updatedAt
+  id                 String                  @id @default(cuid())
+  orderId            String
+  userId             String
+  documentType       BillingDocumentType
+  revenueCategory    BillingRevenueCategory?
+  documentNumber     String?                 @unique
+  revision           Int                     @default(1)
+  status             BillingDocumentStatus   @default(REQUESTED)
+  fileUrl            String?                 @db.Text
+  recipientEmail     String
+  issuedSnapshot     Json?
+  issuedAt           DateTime?
+  cancelledAt        DateTime?
+  cancelledByUserId  String?
+  cancellationReason String?                 @db.Text
+  replacesDocumentId String?
+  emailSentAt        DateTime?
+  emailDeliveryLogs  EmailDeliveryLog[]
+  order              Order                   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  user               User                    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  replaces           BillingDocument?        @relation("BillingDocumentRevisions", fields: [replacesDocumentId], references: [id], onDelete: Restrict)
+  replacedBy         BillingDocument[]       @relation("BillingDocumentRevisions")
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
 
-  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  user  User  @relation(fields: [userId], references: [id], onDelete: Restrict)
-
+  @@unique([orderId, revision])
   @@index([userId, createdAt])
   @@index([status])
+  @@index([status, issuedAt])
+  @@index([replacesDocumentId])
   @@map("billing_documents")
+}
+
+model BillingDocumentTemplate {
+  id              String                           @id @default(cuid())
+  key             String                           @unique
+  name            String
+  activeVersionId String?
+  createdByUserId String
+  updatedByUserId String
+  createdAt       DateTime                         @default(now())
+  updatedAt       DateTime                         @updatedAt
+  versions        BillingDocumentTemplateVersion[]
+
+  @@map("billing_document_templates")
+}
+
+model BillingDocumentTemplateVersion {
+  id              String                  @id @default(cuid())
+  templateId      String
+  version         Int
+  layout          Json
+  changeReason    String?                 @db.Text
+  createdByUserId String
+  createdAt       DateTime                @default(now())
+  template        BillingDocumentTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict)
+
+  @@unique([templateId, version])
+  @@index([templateId, createdAt])
+  @@map("billing_document_template_versions")
+}
+
+model BillingCompanyProfile {
+  id                         String    @id @default("primary")
+  legalName                  String
+  taxId                      String
+  branchCode                 String    @default("00000")
+  address                    String    @db.Text
+  email                      String?
+  phone                      String?
+  receiptsEnabled            Boolean   @default(false)
+  logoUrl                    String?   @db.Text
+  signatureImageUrl          String?   @db.Text
+  vatRegistrationEffectiveAt DateTime?
+  vatCertificateReference    String?   @db.Text
+  vatVerifiedAt              DateTime?
+  updatedByUserId            String
+  createdAt                  DateTime  @default(now())
+  updatedAt                  DateTime  @updatedAt
+
+  @@map("billing_company_profiles")
+}
+
+model BillingDocumentNumberCounter {
+  year       Int      @id
+  lastNumber Int      @default(0)
+  updatedAt  DateTime @updatedAt
+
+  @@map("billing_document_number_counters")
 }
 
 model EmailDeliveryLog {
@@ -307,10 +503,17 @@ model EmailDeliveryLog {
   userId            String?
   orderId           String?
   billingDocumentId String?
-  recipientEmail    String
+  recipientEmail    String?
+  recipientType     EmailRecipientType  @default(LEGACY)
+  deliveryType      EmailDeliveryType   @default(TRANSACTION_RECEIPT)
+  deliveryKey       String?             @unique
   subject           String
   status            EmailDeliveryStatus @default(PENDING)
   attemptCount      Int                 @default(0)
+  processingAt      DateTime?
+  lastAttemptAt     DateTime?
+  outcomeUnknown    Boolean             @default(false)
+  metadata          Json?
   providerMessageId String?
   lastError         String?             @db.Text
   sentAt            DateTime?
@@ -323,6 +526,7 @@ model EmailDeliveryLog {
   billingDocument BillingDocument? @relation(fields: [billingDocumentId], references: [id], onDelete: SetNull)
 
   @@index([status, nextRetryAt])
+  @@index([deliveryType, status, createdAt])
   @@index([orderId, createdAt])
   @@index([billingDocumentId])
   @@map("email_delivery_logs")
@@ -339,9 +543,9 @@ model Subscription {
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
 
-  user         User         @relation(fields: [userId], references: [id], onDelete: Restrict)
-  plan         Plan         @relation(fields: [planId], references: [id], onDelete: Restrict)
-  sourceOrder  Order        @relation(fields: [sourceOrderId], references: [id], onDelete: Restrict)
+  user         User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  plan         Plan          @relation(fields: [planId], references: [id], onDelete: Restrict)
+  sourceOrder  Order         @relation(fields: [sourceOrderId], references: [id], onDelete: Restrict)
   quotaBuckets QuotaBucket[]
 
   @@index([userId, status, endsAt])
@@ -380,9 +584,9 @@ model QuotaBucket {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
-  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
-  subscription  Subscription?  @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
-  sourceOrder   Order?         @relation(fields: [sourceOrderId], references: [id], onDelete: Restrict)
+  user          User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  subscription  Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  sourceOrder   Order?        @relation(fields: [sourceOrderId], references: [id], onDelete: Restrict)
   ledgerEntries QuotaLedger[]
 
   @@index([userId, type, expiresAt])
@@ -403,7 +607,7 @@ model QuotaOperation {
   createdAt      DateTime             @default(now())
   updatedAt      DateTime             @updatedAt
 
-  user          User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  user          User          @relation(fields: [userId], references: [id], onDelete: Restrict)
   ledgerEntries QuotaLedger[]
 
   @@index([userId, createdAt])
@@ -447,7 +651,232 @@ model DonationPageSetting {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  donations Donation[]
 
   @@map("donation_page_settings")
+}
+
+model Follow {
+  id         String   @id @default(cuid())
+  followerId String
+  creatorId  String
+  createdAt  DateTime @default(now())
+
+  follower User @relation("FollowFollowers", fields: [followerId], references: [id], onDelete: Cascade)
+  creator  User @relation("FollowCreators", fields: [creatorId], references: [id], onDelete: Cascade)
+
+  @@unique([followerId, creatorId])
+  @@index([creatorId, createdAt])
+  @@index([followerId, createdAt])
+  @@map("follows")
+}
+
+model AuditEvent {
+  id                      String         @id @default(cuid())
+  actorId                 String
+  targetUserId            String?
+  actorType               AuditActorType
+  action                  String
+  previousValue           AuditValue?
+  newValue                AuditValue?
+  reason                  String?        @db.Text
+  result                  AuditResult
+  createdAt               DateTime       @default(now())
+  requestId               String?
+  approvedChangeReference String?
+
+  @@index([actorId, createdAt])
+  @@index([targetUserId, createdAt])
+  @@index([action, createdAt])
+  @@map("audit_log")
+}
+
+model LoginSecurityState {
+  id                    String    @id @default(cuid())
+  userId                String    @unique
+  failedAttemptCount    Int       @default(0)
+  lockoutLevel          Int       @default(0)
+  lockedUntil           DateTime?
+  lastFailedAt          DateTime?
+  lastSuccessfulLoginAt DateTime?
+  reservationToken      String?   @db.VarChar(36)
+  reservationExpiresAt  DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("login_security_state")
+}
+
+model LoginSecurityEvent {
+  id                     String    @id @default(cuid())
+  userId                 String?
+  eventType              String    @db.VarChar(40)
+  ipAddress              String?   @db.VarChar(45)
+  userAgent              String?   @db.VarChar(512)
+  attemptCount           Int?
+  lockoutLevel           Int?
+  lockoutDurationSeconds Int?
+  lockedUntil            DateTime?
+  createdAt              DateTime  @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([eventType, createdAt])
+  @@map("login_security_event")
+}
+
+// VEQARI Donate V.1: Donation Payment Core
+model StreamerPaymentProfile {
+  id                     String                           @id @default(cuid())
+  userId                 String                           @unique
+  promptPayType          PromptPayType
+  promptPayCodeEncrypted String
+  encryptionKeyVersion   String
+  promptPayCodeMasked    String
+  accountName            String
+  verificationStatus     PaymentProfileVerificationStatus @default(SELF_ATTESTED)
+  status                 PaymentProfileStatus             @default(ACTIVE)
+  acceptedAt             DateTime?
+  createdAt              DateTime                         @default(now())
+  updatedAt              DateTime                         @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([status, verificationStatus])
+  @@map("streamer_payment_profiles")
+}
+
+model Donation {
+  id                    String         @id @default(cuid())
+  donationNumber        String         @unique
+  creatorId             String
+  donationPageSettingId String
+  donorName             String?
+  isAnonymous           Boolean        @default(false)
+  message               String?
+  amount                Int
+  currency              String         @default("THB")
+  status                DonationStatus @default(PENDING_PAYMENT)
+  expiresAt             DateTime
+  paidAt                DateTime?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  creator             User                  @relation("DonationCreator", fields: [creatorId], references: [id], onDelete: Restrict)
+  donationPageSetting DonationPageSetting   @relation(fields: [donationPageSettingId], references: [id], onDelete: Restrict)
+  payment             DonationPayment?
+  outboxEvents        DonationOutboxEvent[]
+
+  @@index([creatorId, createdAt])
+  @@index([donationPageSettingId, createdAt])
+  @@index([status, expiresAt])
+  @@index([status, paidAt])
+  @@map("donations")
+}
+
+model DonationPayment {
+  id                           String                @id @default(cuid())
+  donationId                   String                @unique
+  provider                     String                @default("SLIP2GO")
+  status                       DonationPaymentStatus @default(PENDING)
+  amount                       Int
+  currency                     String                @default("THB")
+  receiverType                 PromptPayType
+  receiverAccountEncrypted     String
+  receiverEncryptionKeyVersion String
+  receiverName                 String
+  providerReference            String?
+  providerTransactionId        String?
+  slipReference                String?
+  verifiedAmount               Int?
+  providerPaidAt               DateTime?
+  verifiedAt                   DateTime?
+  paidAt                       DateTime?
+  expiresAt                    DateTime
+  createdAt                    DateTime              @default(now())
+  updatedAt                    DateTime              @updatedAt
+
+  donation        Donation                 @relation(fields: [donationId], references: [id], onDelete: Restrict)
+  slipSubmissions DonationSlipSubmission[]
+
+  @@unique([provider, providerTransactionId])
+  @@unique([provider, slipReference])
+  @@index([status, expiresAt])
+  @@index([provider, providerReference])
+  @@map("donation_payments")
+}
+
+model DonationSlipSubmission {
+  id                String    @id @default(cuid())
+  donationPaymentId String
+  storageKey        String
+  fileName          String?
+  mimeType          String
+  fileSize          Int
+  sha256            String
+  uploadedAt        DateTime  @default(now())
+  retentionUntil    DateTime
+  deletedAt         DateTime?
+
+  donationPayment      DonationPayment               @relation(fields: [donationPaymentId], references: [id], onDelete: Restrict)
+  verificationAttempts DonationVerificationAttempt[]
+
+  @@index([donationPaymentId, uploadedAt])
+  @@index([sha256])
+  @@index([retentionUntil, deletedAt])
+  @@map("donation_slip_submissions")
+}
+
+model DonationVerificationAttempt {
+  id                    String                    @id @default(cuid())
+  slipSubmissionId      String
+  attemptNumber         Int
+  provider              String                    @default("SLIP2GO")
+  status                VerificationAttemptStatus @default(PROCESSING)
+  providerCode          String?
+  providerReference     String?
+  providerTransactionId String?
+  slipReference         String?
+  verifiedAmount        Int?
+  providerPaidAt        DateTime?
+  requestSnapshot       Json?
+  responseSnapshot      Json?
+  errorCategory         String?
+  errorMessage          String?
+  startedAt             DateTime                  @default(now())
+  finishedAt            DateTime?
+  nextRetryAt           DateTime?
+  createdAt             DateTime                  @default(now())
+
+  slipSubmission DonationSlipSubmission @relation(fields: [slipSubmissionId], references: [id], onDelete: Restrict)
+
+  @@unique([slipSubmissionId, attemptNumber], map: "dva_slip_attempt_key")
+  @@index([status, nextRetryAt])
+  @@index([provider, providerTransactionId], map: "dva_provider_tx_idx")
+  @@index([slipReference])
+  @@map("donation_verification_attempts")
+}
+
+model DonationOutboxEvent {
+  id            String               @id @default(cuid())
+  donationId    String
+  eventType     String
+  payload       Json
+  status        DonationOutboxStatus @default(PENDING)
+  attempts      Int                  @default(0)
+  nextAttemptAt DateTime             @default(now())
+  deliveredAt   DateTime?
+  lastError     String?
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+
+  donation Donation @relation(fields: [donationId], references: [id], onDelete: Restrict)
+
+  @@unique([donationId, eventType])
+  @@index([status, nextAttemptAt])
+  @@map("donation_outbox_events")
 }

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { Prisma } from "@/generated/prisma/client";
 
-import { auth } from "@/lib/auth";
+import { getAuthorizationPrincipal } from "@/lib/authorization";
 import { prisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
@@ -268,11 +268,8 @@ export async function GET(
   { params }: RouteContext,
 ) {
   try {
-    const session = await auth.api.getSession({
-      headers: await headers(),
-    });
-
-    if (!session?.user?.id) {
+    const principal = await getAuthorizationPrincipal(await headers());
+    if (!principal) {
       return jsonError("กรุณาเข้าสู่ระบบ", 401);
     }
 
@@ -288,7 +285,7 @@ export async function GET(
 
     const result = await getOrderAndSafelyExpire(
       orderId.trim(),
-      session.user.id,
+      principal.userId,
     );
 
     if (result.kind === "not-found") {

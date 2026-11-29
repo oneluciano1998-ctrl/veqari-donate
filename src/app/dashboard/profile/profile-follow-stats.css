@@ -1,0 +1,52 @@
+/* Creator follow statistics */
+.vq-profile-follow-stats {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  width: fit-content;
+  margin: 10px auto 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.vq-profile-follow-stat {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.vq-profile-follow-stat-value {
+  color: #a8d9ff;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.vq-profile-follow-stat-label {
+  color: var(--vqp-muted-soft);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+@media (max-width: 520px) {
+  .vq-profile-follow-stats {
+    gap: 18px;
+    margin-top: 9px;
+  }
+
+  .vq-profile-follow-stat {
+    gap: 4px;
+  }
+
+  .vq-profile-follow-stat-value {
+    font-size: 13px;
+  }
+
+  .vq-profile-follow-stat-label {
+    font-size: 10px;
+  }
+}

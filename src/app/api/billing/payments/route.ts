@@ -3,8 +3,7 @@ import { NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { Prisma } from "@/generated/prisma/client";
 import QRCode from "qrcode";
-
-import { auth } from "@/lib/auth";
+import { getAuthorizationPrincipal } from "@/lib/authorization";
 import { prisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
@@ -136,7 +135,10 @@ function success(data: CheckoutData, status: number) {
   );
 }
 
-async function failReservation(
+const MANUAL_REVIEW_MARKER =
+  "SLIP_VERIFICATION_REQUIRES_MANUAL_REVIEW:";
+
+async function markReservationForManualReview(
   paymentId: string,
   message: string,
 ): Promise<void> {
@@ -145,10 +147,10 @@ async function failReservation(
       id: paymentId,
       status: "VERIFYING",
       qrPayload: null,
+      verificationError: null,
     },
     data: {
-      status: "FAILED",
-      verificationError: message,
+      verificationError: `${MANUAL_REVIEW_MARKER} ${message}`,
     },
   });
 }
@@ -337,11 +339,8 @@ async function recoverReservedQr(
 
 export async function POST(request: Request) {
   try {
-    const session = await auth.api.getSession({
-      headers: await headers(),
-    });
-
-    if (!session?.user?.id) {
+    const principal = await getAuthorizationPrincipal(await headers());
+    if (!principal) {
       return jsonError("กรุณาเข้าสู่ระบบก่อนชำระเงิน", 401);
     }
 
@@ -365,7 +364,7 @@ export async function POST(request: Request) {
     }
 
     const orderId = body.orderId.trim();
-    const userId = session.user.id;
+    const userId = principal.userId;
     const now = new Date();
 
     const apiSecret = process.env.SLIP2GO_API_SECRET?.trim();
@@ -542,32 +541,24 @@ export async function POST(request: Request) {
               };
             }
 
-            if (isValidQrImage(existing.qrImageData)) {
-              return {
-                kind: "success",
-                status: 200,
-                data: {
-                  paymentId: existing.id,
-                  orderId: existing.orderId,
-                  amount: existing.amount,
-                  currency: existing.currency,
-                  qrImageUrl: existing.qrImageData,
-                  receiverName: existing.receiverName,
-                  expiresAt: existing.expiresAt,
-                },
-              };
-            }
-
             await tx.payment.updateMany({
               where: {
                 id: existing.id,
                 status: "PENDING",
+                verificationError: existing.verificationError,
               },
               data: {
-                status: "FAILED",
-                verificationError: "Payment QR data is missing or invalid.",
+                verificationError:
+                  `${MANUAL_REVIEW_MARKER} Payment is PENDING but its QR payload is missing or invalid; the stored image cannot be trusted.`,
               },
             });
+
+            return {
+              kind: "error",
+              message:
+                "ข้อมูล QR ของรายการนี้ไม่สามารถยืนยันได้ กรุณาติดต่อผู้ดูแล",
+              status: 409,
+            };
           } else {
             return {
               kind: "reserved",
@@ -705,6 +696,13 @@ export async function POST(request: Request) {
     }
 
     if (existingReservation.status === "PENDING") {
+      if (!isValidPayload(existingReservation.qrPayload)) {
+        return jsonError(
+          "ข้อมูล QR ของรายการนี้ไม่สามารถยืนยันได้ กรุณาติดต่อผู้ดูแล",
+          409,
+        );
+      }
+
       if (
         isValidQrImage(existingReservation.qrImageData) &&
         existingReservation.qrImageData
@@ -789,17 +787,10 @@ export async function POST(request: Request) {
         error instanceof Error ? error.name : "Unknown error",
       );
 
-      await prisma.payment.updateMany({
-        where: {
-          id: reservation.paymentId,
-          status: "VERIFYING",
-          qrPayload: null,
-        },
-        data: {
-          verificationError:
-            "Slip2Go QR result is unknown after a network failure. Manual review is required.",
-        },
-      });
+      await markReservationForManualReview(
+        reservation.paymentId,
+        "Slip2Go QR result is unknown after a network failure. Manual review is required.",
+      );
 
       return jsonError(
         "ไม่สามารถยืนยันผลการสร้าง QR ได้ กรุณาตรวจสอบสถานะก่อนลองใหม่",
@@ -815,26 +806,15 @@ export async function POST(request: Request) {
         providerResponse.status,
       );
 
-      if (providerResponse.status >= 400 && providerResponse.status < 500) {
-        await failReservation(
-          reservation.paymentId,
-          `Slip2Go rejected QR generation with HTTP ${providerResponse.status}.`,
-        );
-      } else {
-        await prisma.payment.updateMany({
-          where: {
-            id: reservation.paymentId,
-            status: "VERIFYING",
-            qrPayload: null,
-          },
-          data: {
-            verificationError:
-              `Slip2Go returned HTTP ${providerResponse.status}; provider outcome may be uncertain.`,
-          },
-        });
-      }
+      await markReservationForManualReview(
+        reservation.paymentId,
+        `Slip2Go returned HTTP ${providerResponse.status}; provider outcome is not confirmed. Manual review is required.`,
+      );
 
-      return jsonError("ผู้ให้บริการไม่สามารถยืนยันผลการสร้าง QR ได้", 502);
+      return jsonError(
+        "ผู้ให้บริการไม่สามารถยืนยันผลการสร้าง QR ได้ กรุณาติดต่อผู้ดูแล",
+        502,
+      );
     }
 
     let providerResult: GenerateQrResponse;
@@ -842,17 +822,10 @@ export async function POST(request: Request) {
     try {
       providerResult = (await providerResponse.json()) as GenerateQrResponse;
     } catch {
-      await prisma.payment.updateMany({
-        where: {
-          id: reservation.paymentId,
-          status: "VERIFYING",
-          qrPayload: null,
-        },
-        data: {
-          verificationError:
-            "Slip2Go returned an unreadable response; manual review is required.",
-        },
-      });
+      await markReservationForManualReview(
+        reservation.paymentId,
+        "Slip2Go returned an unreadable response; manual review is required.",
+      );
 
       return jsonError("ได้รับข้อมูลตอบกลับจากผู้ให้บริการไม่ถูกต้อง", 502);
     }
@@ -872,9 +845,9 @@ export async function POST(request: Request) {
     ) {
       console.error("Slip2Go returned an invalid QR response.");
 
-      await failReservation(
+      await markReservationForManualReview(
         reservation.paymentId,
-        "Slip2Go returned a definitive error or an invalid QR response.",
+        "Slip2Go returned an incomplete or invalid QR response; manual review is required.",
       );
 
       return jsonError("ข้อมูล QR ไม่ตรงกับคำสั่งซื้อ", 502);

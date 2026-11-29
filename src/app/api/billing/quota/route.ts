@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { headers } from "next/headers";
 
-import { auth } from "@/lib/auth";
+import { getAuthorizationPrincipal } from "@/lib/authorization";
 import { getQuotaSummary, QuotaConfigurationError } from "@/lib/quota";
 
 export const runtime = "nodejs";
@@ -11,15 +11,15 @@ const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
 
 export async function GET() {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session?.user?.id) {
+    const principal = await getAuthorizationPrincipal(await headers());
+    if (!principal) {
       return NextResponse.json(
         { success: false, error: "กรุณาเข้าสู่ระบบ" },
         { status: 401, headers: NO_STORE_HEADERS },
       );
     }
 
-    const data = await getQuotaSummary(session.user.id);
+    const data = await getQuotaSummary(principal.userId);
     return NextResponse.json(
       { success: true, data },
       { headers: NO_STORE_HEADERS },

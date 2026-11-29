@@ -204,14 +204,68 @@ async function createQuotaGrant(
   });
 
   if (operationInsert.count === 0) {
+    const existingOperation = await tx.quotaOperation.findUnique({
+      where: { idempotencyKey: operationKey },
+      select: {
+        userId: true,
+        idempotencyKey: true,
+        type: true,
+        status: true,
+        referenceType: true,
+        referenceId: true,
+      },
+    });
+
     const existingBucket = await tx.quotaBucket.findUnique({
       where: { grantKey: input.grantKey },
+      select: {
+        id: true,
+        userId: true,
+        type: true,
+        grantKey: true,
+        periodKey: true,
+        grantedAmount: true,
+        usedAmount: true,
+        startsAt: true,
+        expiresAt: true,
+        subscriptionId: true,
+        sourceOrderId: true,
+      },
     });
-    if (!existingBucket) {
-      throw new Error(
-        "Quota grant operation exists without its corresponding quota bucket.",
+
+    const expectedPeriodKey = input.periodKey ?? null;
+    const expectedExpiresAt = input.expiresAt ?? null;
+    const expectedSubscriptionId = input.subscriptionId ?? null;
+    const expectedSourceOrderId = input.sourceOrderId ?? null;
+
+    const operationMatches =
+      existingOperation !== null &&
+      existingOperation.userId === input.userId &&
+      existingOperation.idempotencyKey === operationKey &&
+      existingOperation.type === "GRANT" &&
+      existingOperation.status === "COMPLETED" &&
+      existingOperation.referenceType === input.referenceType &&
+      existingOperation.referenceId === input.referenceId;
+
+    const bucketMatches =
+      existingBucket !== null &&
+      existingBucket.userId === input.userId &&
+      existingBucket.type === input.type &&
+      existingBucket.grantKey === input.grantKey &&
+      existingBucket.periodKey === expectedPeriodKey &&
+      existingBucket.grantedAmount === input.grantedAmount &&
+      existingBucket.startsAt.getTime() === input.startsAt.getTime() &&
+      (existingBucket.expiresAt?.getTime() ?? null) ===
+        (expectedExpiresAt?.getTime() ?? null) &&
+      existingBucket.subscriptionId === expectedSubscriptionId &&
+      existingBucket.sourceOrderId === expectedSourceOrderId;
+
+    if (!operationMatches || !bucketMatches) {
+      throw new QuotaConfigurationError(
+        "Existing quota grant operation or bucket does not match the requested grant.",
       );
     }
+
     return existingBucket;
   }
 
@@ -660,6 +714,13 @@ export async function grantPaidOrderEntitlement(
     order.durationMonthsSnapshot > 24
   ) {
     throw new QuotaConfigurationError("ระยะเวลาแพ็กเกจใน Order ไม่ถูกต้อง");
+  }
+
+  if (
+    !Number.isSafeInteger(order.monthlyQuotaSnapshot) ||
+    order.monthlyQuotaSnapshot < 0
+  ) {
+    throw new QuotaConfigurationError("จำนวนโควตารายเดือนใน Order ไม่ถูกต้อง");
   }
 
   const existingSubscription = await tx.subscription.findUnique({

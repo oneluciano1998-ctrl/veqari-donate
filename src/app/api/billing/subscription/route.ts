@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { headers } from "next/headers";
 
-import { auth } from "@/lib/auth";
+import { getAuthorizationPrincipal } from "@/lib/authorization";
 import { prisma } from "@/lib/prisma";
 import {
   claimFreeQuota,
@@ -19,8 +19,8 @@ const FREE_INACTIVITY_MS = 30 * 24 * 60 * 60 * 1000;
 
 export async function GET() {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session?.user?.id) {
+    const principal = await getAuthorizationPrincipal(await headers());
+    if (!principal) {
       return NextResponse.json(
         { success: false, error: "กรุณาเข้าสู่ระบบ" },
         { status: 401, headers: NO_STORE_HEADERS },
@@ -31,7 +31,7 @@ export async function GET() {
     const graceCutoff = new Date(now.getTime() - SUBSCRIPTION_GRACE_MS);
     const subscription = await prisma.subscription.findFirst({
       where: {
-        userId: session.user.id,
+        userId: principal.userId,
         status: "ACTIVE",
         startsAt: { lte: now },
         endsAt: { gt: graceCutoff },
@@ -85,7 +85,7 @@ export async function GET() {
     }
 
     const freeEntitlement = await recordFreeEntitlementActivity(
-      session.user.id,
+      principal.userId,
       now,
     );
     const freePlan = await prisma.plan.findFirst({
@@ -153,8 +153,8 @@ export async function GET() {
 
 export async function POST() {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session?.user?.id) {
+    const principal = await getAuthorizationPrincipal(await headers());
+    if (!principal) {
       return NextResponse.json(
         { success: false, error: "กรุณาเข้าสู่ระบบ" },
         { status: 401, headers: NO_STORE_HEADERS },
@@ -162,8 +162,10 @@ export async function POST() {
     }
 
     const now = new Date();
-    const entitlement = await claimFreeQuota(session.user.id, now);
-    const cycle = getBangkokCycleBounds(entitlement.startedAt, now);
+    const entitlement = await claimFreeQuota(principal.userId, now);
+    const entitlementStartedAt =
+      "startedAt" in entitlement ? entitlement.startedAt : entitlement.startsAt;
+    const cycle = getBangkokCycleBounds(entitlementStartedAt, now);
     const inactivityUntil = new Date(now.getTime() + FREE_INACTIVITY_MS);
     const nextQuotaResetAt = new Date(
       Math.min(cycle.endsAt.getTime(), inactivityUntil.getTime()),
@@ -174,7 +176,7 @@ export async function POST() {
         success: true,
         data: {
           id: entitlement.id,
-          startsAt: entitlement.startedAt,
+          startsAt: entitlementStartedAt,
           nextQuotaResetAt,
         },
       },

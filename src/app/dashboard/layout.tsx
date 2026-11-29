@@ -2,6 +2,7 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { getAuthorizationPrincipal } from "@/lib/authorization";
 import { recordFreeEntitlementActivity } from "@/lib/quota";
 import DashboardShell from "./dashboard-shell";
 import "./dashboard-layout.css";
@@ -13,15 +14,27 @@ export default async function DashboardLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const requestHeaders = await headers();
+
   const session = await auth.api.getSession({
-    headers: await headers(),
+    headers: requestHeaders,
   });
 
   if (!session) {
     redirect("/login");
   }
 
-  await recordFreeEntitlementActivity(session.user.id);
+  const principal = await getAuthorizationPrincipal(requestHeaders);
+
+  if (!principal || principal.userId !== session.user.id) {
+    return (
+      <main role="alert">
+        ไม่สามารถตรวจสอบสิทธิ์การใช้งานได้ กรุณาเข้าสู่ระบบอีกครั้ง
+      </main>
+    );
+  }
+
+  await recordFreeEntitlementActivity(principal.userId);
 
   return (
     <DashboardShell
@@ -29,6 +42,8 @@ export default async function DashboardLayout({
         name: session.user.name || "ผู้ใช้งาน",
         email: session.user.email || "",
       }}
+      userId={session.user.id}
+      role={principal.role}
     >
       {children}
     </DashboardShell>

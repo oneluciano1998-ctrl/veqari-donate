@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { headers } from "next/headers";
 
-import { auth } from "@/lib/auth";
+import { getAuthorizationPrincipal } from "@/lib/authorization";
 import { prisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
@@ -11,8 +11,8 @@ const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
 
 export async function GET() {
   try {
-    const session = await auth.api.getSession({ headers: await headers() });
-    if (!session?.user?.id) {
+    const principal = await getAuthorizationPrincipal(await headers());
+    if (!principal) {
       return NextResponse.json(
         { success: false, error: "กรุณาเข้าสู่ระบบ" },
         { status: 401, headers: NO_STORE_HEADERS },
@@ -20,7 +20,7 @@ export async function GET() {
     }
 
     const entries = await prisma.quotaLedger.findMany({
-      where: { userId: session.user.id },
+      where: { userId: principal.userId },
       orderBy: { createdAt: "desc" },
       take: 100,
       select: {

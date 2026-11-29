@@ -2,7 +2,7 @@
 import { NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { Prisma } from "@/generated/prisma/client";
-import { auth } from "@/lib/auth";
+import { getAuthorizationPrincipal } from "@/lib/authorization";
 import { prisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
@@ -43,11 +43,8 @@ function jsonError(message: string, status: number) {
 }
 
 async function getAuthenticatedUserId(): Promise<string | null> {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-
-  return session?.user?.id ?? null;
+  const principal = await getAuthorizationPrincipal(await headers());
+  return principal?.userId ?? null;
 }
 
 export async function GET() {

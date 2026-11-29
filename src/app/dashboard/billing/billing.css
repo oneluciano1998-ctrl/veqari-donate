@@ -1054,6 +1054,88 @@
   line-height: 1.8;
 }
 
+.vq-billing-document-form {
+  width: min(100%, 560px);
+}
+
+.vq-billing-document-field {
+  display: grid;
+  gap: 7px;
+  margin-top: 13px;
+}
+
+.vq-billing-document-field > span,
+.vq-billing-document-notice > strong {
+  color: var(--vq-text);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.vq-billing-document-field input,
+.vq-billing-document-field select,
+.vq-billing-document-field textarea {
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 12px;
+  border: 1px solid rgba(113, 143, 255, 0.25);
+  border-radius: 10px;
+  outline: none;
+  background: rgba(8, 13, 37, 0.55);
+  color: var(--vq-text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.vq-billing-document-field textarea {
+  min-height: 86px;
+  resize: vertical;
+}
+
+.vq-billing-document-field input:focus,
+.vq-billing-document-field select:focus,
+.vq-billing-document-field textarea:focus {
+  border-color: var(--vq-cyan);
+  box-shadow: 0 0 0 3px rgba(41, 220, 255, 0.1);
+}
+
+.vq-billing-document-notice {
+  display: grid;
+  gap: 7px;
+  margin-top: 16px;
+  padding: 13px;
+  border: 1px solid rgba(113, 143, 255, 0.2);
+  border-radius: 11px;
+  background: rgba(8, 13, 37, 0.28);
+}
+
+.vq-billing-document-notice > span {
+  color: var(--vq-cyan);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.vq-billing-document-notice > small {
+  color: var(--vq-muted-soft);
+  font-size: 10px;
+  line-height: 1.7;
+}
+
+.vq-billing-document-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.vq-billing-document-actions a {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.vq-billing-document-detail {
+  width: min(100%, 620px);
+}
+
 @media (max-width: 640px) {
   .vq-billing-checkout-overlay {
     align-items: flex-start;

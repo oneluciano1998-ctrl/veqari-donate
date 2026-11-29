@@ -3,8 +3,25 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth-client";
+import { clearCheckoutAttempt, type SessionStorageLike } from "./billing/checkout-attempt";
 
-export default function LogoutButton() {
+type LogoutButtonProps = {
+  label?: string;
+  pendingLabel?: string;
+};
+
+function getCheckoutStorage(): SessionStorageLike | null {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+export default function LogoutButton({
+  label = "Sign out",
+  pendingLabel = "Signing out...",
+}: LogoutButtonProps) {
   const router = useRouter();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
@@ -23,6 +40,8 @@ export default function LogoutButton() {
         return;
       }
 
+      clearCheckoutAttempt(getCheckoutStorage());
+
       router.replace("/login?loggedOut=1");
       router.refresh();
     } catch {
@@ -39,7 +58,7 @@ export default function LogoutButton() {
         onClick={handleLogout}
         disabled={isSigningOut}
       >
-        {isSigningOut ? "Signing out..." : "Sign out"}
+        {isSigningOut ? pendingLabel : label}
       </button>
 
       {errorMessage ? (
