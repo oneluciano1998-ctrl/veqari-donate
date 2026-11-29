@@ -1,0 +1,54 @@
+.vq-settings-account-management {
+  margin-top: 20px;
+}
+
+.vq-settings-account-management .vq-dashboard-logout {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.vq-settings-account-management .vq-dashboard-logout button {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid rgba(240, 91, 233, 0.4);
+  border-radius: 9px;
+  background: rgba(240, 91, 233, 0.08);
+  color: #ffc2f8;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.vq-settings-account-management .vq-dashboard-logout button:hover:not(:disabled) {
+  border-color: rgba(240, 91, 233, 0.75);
+  background: rgba(240, 91, 233, 0.15);
+}
+
+.vq-settings-account-management .vq-dashboard-logout button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.vq-settings-account-management .vq-dashboard-logout p {
+  max-width: 180px;
+  margin: 0;
+  color: #ff9ca8;
+  font-size: 10px;
+  text-align: right;
+}
+
+@media (max-width: 600px) {
+  .vq-settings-account-management .vq-settings-security-card {
+    flex-wrap: wrap;
+  }
+
+  .vq-settings-account-management .vq-dashboard-logout {
+    width: 100%;
+    align-items: flex-start;
+    padding-left: 42px;
+  }
+}

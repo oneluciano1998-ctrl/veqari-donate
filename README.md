@@ -1,39 +1,63 @@
 # VEQARI Donate V.1
 
-Starter foundation for LUMINA TECHNOLOGIES CO., LTD.
+แพลตฟอร์มสนับสนุนครีเอเตอร์ พัฒนาด้วย Next.js, TypeScript, Better Auth,
+Prisma ORM 7 และ PostgreSQL
 
-## Current scope
+## สถานะระบบปัจจุบัน
 
-- Next.js App Router + TypeScript foundation
-- Responsive UI shell using the approved VEQARI dark premium palette
-- Clearly labeled preview content only
-- No database, authentication, payment provider, real donation records, or OBS event processing yet
+- มีระบบสมัครสมาชิก/เข้าสู่ระบบและยืนยันอีเมล
+- มี Creator Dashboard, โปรไฟล์ครีเอเตอร์ และการตั้งค่าหน้าโดเนท
+- มีระบบแพ็กเกจ/โควตา พร้อมคำสั่งซื้อ PromptPay QR และตรวจสอบสลิปผ่าน Slip2Go
+  เมื่อกำหนดค่าผู้ให้บริการและบัญชีรับเงินครบถ้วน
+- หน้าโดเนทสาธารณะยังเป็นหน้าแสดงข้อมูลและปิดปุ่มรับชำระเงินจริง
+  ยังไม่มีธุรกรรมโดเนทที่เชื่อมผู้บริจาคกับรายได้ของครีเอเตอร์
+- ระบบคำขอใบเสร็จสำหรับการซื้อแพ็กเกจ/โควตาบันทึกข้อมูลผู้ซื้อกับ Order
+  และมี API สำหรับประวัติลูกค้า, PDF, Admin, ยกเลิก/ออกใหม่ และส่งออก CSV
+- ใบเสร็จออกได้หลังยืนยันชำระเงินเท่านั้น และต้องเปิดใช้งานพร้อมข้อมูลบริษัทที่ตรวจสอบแล้ว
+  ใบกำกับภาษีและบิลเงินสดยังไม่เปิดใช้งาน และไม่ออกเอกสารบริษัทให้ยอดโดเนท
+- Migration เอกสารยังไม่ได้ apply กับฐานข้อมูล; ระบบจึงยังไม่พร้อมใช้งานจริง
+  จนกว่าจะตรวจสอบข้อมูลบริษัท, Migration, สิทธิ์ Admin และการทดสอบที่จำเป็น
 
-## Requirements
-
-- Node.js version compatible with Next.js 16 (use a current supported LTS release)
-- npm
-
-## Run locally
+## เริ่มใช้งานในเครื่อง
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open http://localhost:3000.
+เปิด http://localhost:3000
 
-## Validation
+กำหนดค่าตัวแปรสภาพแวดล้อมในไฟล์ local ที่เหมาะสมก่อนทดสอบการเชื่อมต่อ
+ห้ามใส่ credentials หรือข้อมูลลับลงใน source control
+
+## ตรวจสอบโค้ด
 
 ```bash
+npm run test:unit
 npm run lint
 npm run typecheck
 npm run build
 ```
 
-## Important
+## ความปลอดภัยของ E2E
 
-- This is a foundation/UI preview, not a production donation system.
-- Do not add real credentials to source control. Use `.env.local`, which is ignored by Git.
-- Do not treat preview values as real payments, revenue, verified donations, or package entitlements.
-- PostgreSQL/Prisma and the final backend architecture remain proposed pending explicit architecture review.
+Playwright เริ่ม Next.js บนพอร์ต 3100 และอาจเรียก API ที่อ่านหรือเขียนฐานข้อมูล
+ก่อนรัน `npm run test:e2e` ต้องตรวจสอบว่า `DATABASE_URL` ชี้ไปยังฐานทดสอบ
+`veqari_donate_e2e` เท่านั้น ห้ามใช้ฐานข้อมูลหลักหรือฐานข้อมูล Production
+
+## ข้อจำกัด
+
+- ระบบขายแพ็กเกจ/โควตาไม่ใช่ระบบรับโดเนทให้ครีเอเตอร์
+- ห้ามทดสอบธุรกรรมเงินจริงหรือ deploy โดยไม่ได้รับอนุญาต
+- ห้ามถือว่าข้อมูลตัวอย่างหรือผลทดสอบแบบ mock เป็นธุรกรรมหรือรายได้จริง
+
+## เอกสารการชำระเงิน
+
+- ลูกค้าระบุผู้ซื้อก่อนสร้าง Order; snapshot ถูกผูกกับ Order และใช้เป็นข้อมูลเอกสาร
+- การยืนยันชำระเงินเป็นเงื่อนไขก่อนออกใบเสร็จ; การเล่นซ้ำของการตรวจสอบใช้เอกสารเดิม
+- ลูกค้าดูเอกสารได้เฉพาะของบัญชีตนเองผ่าน Dashboard > เอกสารการชำระเงิน
+- ผู้ดูแลที่มีสิทธิ์ฐานข้อมูลเปิดหน้า `/admin/billing/documents` เพื่อค้นหา,
+  ตรวจสอบ/ออก, ยกเลิกพร้อมเหตุผล, ออกใหม่, ตั้งค่าผู้ออกใบเสร็จ และ Export CSV
+- Admin ยังไม่สามารถเปิดเอกสารภาษีได้; ข้อมูลจดทะเบียนภาษีและสิทธิออกเอกสารต้องได้รับ
+  การยืนยันจากบริษัทก่อนพัฒนาขั้นตอนดังกล่าว
+- ห้าม apply migration กับ Production หรือทดสอบด้วยเงินจริงโดยไม่ได้รับอนุญาต

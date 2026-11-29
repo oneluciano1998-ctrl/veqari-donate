@@ -13,9 +13,18 @@ coverage/
 *.tsbuildinfo
 
 /src/generated/prisma
+test-results/
+playwright-report/
+playwright/.cache/
 
 .agents/
 .claude/
 .windsurf/
 
 prisma/schema.prisma.backup
+/audit-report.json
+/check-local-db.sql
+/migration-history.csv
+/tmp/
+/public/branding/receipts/authorized-signature.png
+/tsconfig.tsbuildinfo

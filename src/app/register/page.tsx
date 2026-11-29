@@ -1,32 +1,26 @@
 "use client";
-
 import {
   FormEvent,
   useEffect,
   useRef,
   useState,
 } from "react";
-
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import { authClient } from "@/lib/auth-client";
 import "./register.css";
-
 type AvailabilityField = "username" | "displayName" | "email";
-
 type AvailabilityStatus = {
   value: string;
   state: "idle" | "checking" | "available" | "taken" | "error";
   message: string;
 };
-
 const initialStatus: AvailabilityStatus = {
   value: "",
   state: "idle",
   message: "",
 };
-
 function EyeIcon({ visible }: { visible: boolean }) {
   return visible ? (
     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -40,7 +34,6 @@ function EyeIcon({ visible }: { visible: boolean }) {
     </svg>
   );
 }
-
 function AvailabilityMessage({
   status,
 }: {
@@ -70,14 +63,11 @@ function AvailabilityMessage({
     </p>
   );
 }
-
 type RegisterPopupType = "success" | "error" | "warning";
-
 type RegisterPopup = {
   type: RegisterPopupType;
   message: string;
 };
-
 export default function RegisterPage() {
   const router = useRouter();
   const [username, setUsername] = useState("");
@@ -490,12 +480,6 @@ export default function RegisterPage() {
               </div>
             </article>
           </div>
-          <div className="vq-payment-strip">
-            <span>รองรับช่องทางชำระเงินหลากหลาย</span>
-            <b className="payment-promptpay">PromptPay</b>
-            <b className="payment-true">truemoney</b>
-            <b className="payment-visa">VISA</b>
-          </div>
         </section>
         <section className="vq-auth-form-side" aria-labelledby="vq-register-title">
           <div className="vq-auth-toplink">
@@ -558,7 +542,7 @@ export default function RegisterPage() {
                 name="email"
                 type="email"
                 autoComplete="email"
-                placeholder="you\@example.com"
+                placeholder="you@example.com"
                 maxLength={254}
                 value={email}
                 onChange={(event) => {
@@ -632,19 +616,13 @@ export default function RegisterPage() {
                 className="vq-auth-submit"
                 disabled={isSubmitting}
               >
-                {isSubmitting ? (
-                  "กำลังสร้างบัญชี..."
-                ) : (
-                  <>
-                    สร้างบัญชี <span aria-hidden="true">→</span>
-                  </>
-                )}
+                {isSubmitting ? "กำลังสร้างบัญชี..." : "สร้างบัญชี"}
               </button>
             </form>
             <div className="vq-auth-divider">
               <span>หรือสมัครด้วย</span>
             </div>
-            <div className="vq-auth-socials">
+            <div className="vq-auth-socials vq-auth-socials-single">
               <button
                 type="button"
                 className="vq-auth-social"
@@ -652,14 +630,6 @@ export default function RegisterPage() {
                 title="จะเปิดใช้งานหลังตั้งค่า OAuth"
               >
                 <span className="vq-google-logo">G</span> Google
-              </button>
-              <button
-                type="button"
-                className="vq-auth-social"
-                disabled
-                title="จะเปิดใช้งานหลังตั้งค่า OAuth"
-              >
-                <span className="vq-facebook-logo">f</span> Facebook
               </button>
             </div>
           </section>

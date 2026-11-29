@@ -1,9 +1,9 @@
-
 "use client";
-
-import { useState } from "react";
+import Image from "next/image";
+import { useEffect, useState } from "react";
+import { authClient } from "@/lib/auth-client";
+import { useProfileCoverPreview, useProfileImagePreview } from "@/lib/profile-image-preview";
 import "./donation-page.css";
-
 const presets = [
   {
     id: "neon",
@@ -27,25 +27,173 @@ const presets = [
     background: "#170d2b",
   },
 ] as const;
-
 type PresetId = (typeof presets)[number]["id"];
-
+function ProfileImage({
+  image,
+  size,
+}: {
+  image: string | null | undefined;
+  size: number;
+}) {
+  if (image) {
+    return (
+      <Image
+        src={image}
+        alt="รูปโปรไฟล์ครีเอเตอร์"
+        width={size}
+        height={size}
+        unoptimized
+        style={{
+          width: "100%",
+          height: "100%",
+          objectFit: "cover",
+          borderRadius: "inherit",
+        }}
+      />
+    );
+  }
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size * 0.55}
+      height={size * 0.55}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 21a8 8 0 0 1 16 0" />
+    </svg>
+  );
+}
 export default function DonationPage() {
+  const { data: session } = authClient.useSession();
+  const userId = session?.user?.id;
+  const previewProfileImage = useProfileImagePreview(userId);
+  const previewCoverImage = useProfileCoverPreview(userId);
+  const profileImage = previewProfileImage ?? session?.user?.image ?? null;
   const [displayName, setDisplayName] = useState("VEQARI Creator");
   const [welcomeMessage, setWelcomeMessage] = useState(
-    "ขอบคุณที่สนับสนุนและเป็นส่วนหนึ่งของการเดินทางครั้งนี้ 💙",
+    "ขอบคุณที่สนับสนุนและเป็นส่วนหนึ่งของการเดินทางครั้งนี้",
   );
   const [donationUrl, setDonationUrl] = useState("my-channel");
   const [presetId, setPresetId] = useState<PresetId>("neon");
   const [minimumAmount, setMinimumAmount] = useState("20");
   const [showMessage, setShowMessage] = useState(true);
-
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [statusMessage, setStatusMessage] = useState("");
+  const [statusType, setStatusType] = useState<"success" | "error" | "info" | "">("");
+  useEffect(() => {
+    let cancelled = false;
+    async function loadSettings() {
+      setIsLoading(true);
+      try {
+        const response = await fetch("/api/donation-page", {
+          method: "GET",
+          cache: "no-store",
+        });
+        const result: unknown = await response.json();
+        if (!response.ok) {
+          const message =
+            typeof result === "object" && result !== null &&
+            "error" in result && typeof result.error === "string"
+              ? result.error
+              : "ไม่สามารถโหลดการตั้งค่าหน้าโดเนทได้";
+          throw new Error(message);
+        }
+        if (cancelled) return;
+        const settings =
+          typeof result === "object" && result !== null && "settings" in result
+            ? result.settings
+            : null;
+        if (typeof settings === "object" && settings !== null) {
+          const saved = settings as {
+            displayName?: unknown;
+            welcomeMessage?: unknown;
+            slug?: unknown;
+            presetId?: unknown;
+            minimumAmount?: unknown;
+            showMessage?: unknown;
+          };
+          if (typeof saved.displayName === "string") setDisplayName(saved.displayName);
+          if (typeof saved.welcomeMessage === "string") setWelcomeMessage(saved.welcomeMessage);
+          if (typeof saved.slug === "string") setDonationUrl(saved.slug);
+          if (typeof saved.presetId === "string" && presets.some((item) => item.id === saved.presetId)) {
+            setPresetId(saved.presetId as PresetId);
+          }
+          if (typeof saved.minimumAmount === "number") setMinimumAmount(String(saved.minimumAmount));
+          if (typeof saved.showMessage === "boolean") setShowMessage(saved.showMessage);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setStatusType("error");
+          setStatusMessage(error instanceof Error ? error.message : "เกิดข้อผิดพลาดขณะโหลดการตั้งค่า");
+        }
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    }
+    void loadSettings();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  async function saveSettings() {
+    const parsedMinimumAmount = Number(minimumAmount);
+    if (!Number.isInteger(parsedMinimumAmount) || parsedMinimumAmount < 1 || parsedMinimumAmount > 100000) {
+      setStatusType("error");
+      setStatusMessage("ยอดโดเนทขั้นต่ำต้องเป็นจำนวนเต็มระหว่าง 1–100,000 บาท");
+      return;
+    }
+    setIsSaving(true);
+    setStatusMessage("");
+    setStatusType("");
+    try {
+      const response = await fetch("/api/donation-page", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          displayName,
+          welcomeMessage,
+          slug: donationUrl,
+          presetId,
+          minimumAmount: parsedMinimumAmount,
+          showMessage,
+        }),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message =
+          typeof result === "object" && result !== null &&
+          "error" in result && typeof result.error === "string"
+            ? result.error
+            : "ไม่สามารถบันทึกการตั้งค่าหน้าโดเนทได้";
+        throw new Error(message);
+      }
+      const settings =
+        typeof result === "object" && result !== null && "settings" in result
+          ? result.settings
+          : null;
+      if (typeof settings === "object" && settings !== null && "slug" in settings && typeof settings.slug === "string") {
+        setDonationUrl(settings.slug);
+      }
+      setStatusType("success");
+      setStatusMessage("บันทึกการตั้งค่าหน้าโดเนทเรียบร้อยแล้ว");
+    } catch (error) {
+      setStatusType("error");
+      setStatusMessage(error instanceof Error ? error.message : "เกิดข้อผิดพลาดขณะบันทึกการตั้งค่า");
+    } finally {
+      setIsSaving(false);
+    }
+  }
   const preset = presets.find((item) => item.id === presetId) ?? presets[0];
-
   function updatePreview<T>(setter: (value: T) => void, value: T) {
     setter(value);
   }
-
   return (
     <div className="vq-donation-page">
       <header className="vq-donation-heading">
@@ -56,23 +204,19 @@ export default function DonationPage() {
             ปรับแต่งหน้ารับการสนับสนุนและดูตัวอย่างได้ทันที
           </p>
         </div>
-
         <span className="vq-donation-draft-badge">
           <span />
-          โหมดตัวอย่าง
+          {isLoading ? "กำลังโหลดการตั้งค่า" : "โหมดตัวอย่าง"}
         </span>
       </header>
-
       <div className="vq-donation-workspace">
         <section className="vq-donation-settings">
           <div className="vq-donation-section-heading">
-            <span className="vq-donation-step">01</span>
             <div>
               <h2>ข้อมูลหน้าโดเนท</h2>
               <p>กำหนดชื่อและข้อความที่ผู้สนับสนุนจะเห็น</p>
             </div>
           </div>
-
           <label className="vq-donation-field">
             <span>ชื่อที่แสดงบนหน้าโดเนท</span>
             <input
@@ -86,11 +230,10 @@ export default function DonationPage() {
             />
             <small>{displayName.length}/60 ตัวอักษร</small>
           </label>
-
           <label className="vq-donation-field">
             <span>ลิงก์ประจำหน้าของคุณ</span>
             <div className="vq-donation-slug-input">
-              <span>veqari.example/</span>
+              <span>veqari.com/</span>
               <input
                 type="text"
                 value={donationUrl}
@@ -109,7 +252,6 @@ export default function DonationPage() {
               เป็นตัวอย่างลิงก์เท่านั้น ยังไม่ได้จองหรือเผยแพร่ URL จริง
             </small>
           </label>
-
           <label className="vq-donation-field">
             <span>ข้อความต้อนรับ</span>
             <textarea
@@ -123,17 +265,13 @@ export default function DonationPage() {
             />
             <small>{welcomeMessage.length}/240 ตัวอักษร</small>
           </label>
-
           <div className="vq-donation-divider" />
-
           <div className="vq-donation-section-heading">
-            <span className="vq-donation-step">02</span>
             <div>
               <h2>ธีมและสี</h2>
               <p>เลือกสไตล์ที่เหมาะกับช่องของคุณ</p>
             </div>
           </div>
-
           <div className="vq-donation-theme-list">
             {presets.map((item) => (
               <button
@@ -156,29 +294,23 @@ export default function DonationPage() {
                 >
                   <span />
                 </span>
-
                 <span className="vq-donation-theme-copy">
                   <strong>{item.label}</strong>
                   <small>{item.description}</small>
                 </span>
-
                 <span className="vq-donation-theme-check">
                   {presetId === item.id ? "✓" : ""}
                 </span>
               </button>
             ))}
           </div>
-
           <div className="vq-donation-divider" />
-
           <div className="vq-donation-section-heading">
-            <span className="vq-donation-step">03</span>
             <div>
               <h2>การตั้งค่าการสนับสนุน</h2>
               <p>กำหนดค่าตัวอย่างสำหรับหน้า Preview</p>
             </div>
           </div>
-
           <label className="vq-donation-field">
             <span>ยอดโดเนทขั้นต่ำ (บาท)</span>
             <input
@@ -195,13 +327,11 @@ export default function DonationPage() {
               ใช้แสดงตัวอย่างเท่านั้น ยังไม่มีการรับชำระเงินจริง
             </small>
           </label>
-
           <label className="vq-donation-toggle">
             <span className="vq-donation-toggle-copy">
               <strong>แสดงช่องข้อความถึงครีเอเตอร์</strong>
               <small>เปิดให้ผู้สนับสนุนแนบข้อความในตัวอย่าง</small>
             </span>
-
             <input
               type="checkbox"
               checked={showMessage}
@@ -211,14 +341,26 @@ export default function DonationPage() {
             />
             <span className="vq-donation-toggle-track" />
           </label>
-
+          <button
+            type="button"
+            className="vq-donation-reset"
+            onClick={() => void saveSettings()}
+            disabled={isSaving || isLoading}
+          >
+            {isSaving ? "กำลังบันทึก..." : "บันทึกการตั้งค่า"}
+          </button>
+          {statusMessage ? (
+            <p role="status" aria-live="polite" style={{ color: statusType === "error" ? "#ff7b8b" : statusType === "success" ? "#65e6b2" : "inherit" }}>
+              {statusMessage}
+            </p>
+          ) : null}
           <button
             type="button"
             className="vq-donation-reset"
             onClick={() => {
               setDisplayName("VEQARI Creator");
               setWelcomeMessage(
-                "ขอบคุณที่สนับสนุนและเป็นส่วนหนึ่งของการเดินทางครั้งนี้ 💙",
+                "ขอบคุณที่สนับสนุนและเป็นส่วนหนึ่งของการเดินทางครั้งนี้",
               );
               setDonationUrl("my-channel");
               setPresetId("neon");
@@ -229,7 +371,6 @@ export default function DonationPage() {
             คืนค่าเริ่มต้น
           </button>
         </section>
-
         <section className="vq-donation-preview-section">
           <div className="vq-donation-preview-heading">
             <div>
@@ -241,7 +382,6 @@ export default function DonationPage() {
               ไม่ใช่หน้าจริง
             </span>
           </div>
-
           <div
             className="vq-donation-preview"
             style={
@@ -253,24 +393,34 @@ export default function DonationPage() {
           >
             <div className="vq-donation-preview-topbar">
               <span className="vq-donation-preview-brand">
-                <span>V</span> VEQARI
+                <span>
+                  <ProfileImage image={profileImage} size={25} />
+                </span>
+                VEQARI
               </span>
               <span className="vq-donation-preview-label">SUPPORT CREATOR</span>
             </div>
-
+            <div
+              className={`vq-donation-preview-cover${previewCoverImage ? " has-image" : ""}`}
+              role="img"
+              aria-label="ภาพหน้าปกหน้าโดเนท"
+              style={
+                previewCoverImage
+                  ? { backgroundImage: `url("${previewCoverImage}")` }
+                  : undefined
+              }
+            />
             <div className="vq-donation-preview-content">
-              <div className="vq-donation-preview-avatar">V</div>
-
+              <div className="vq-donation-preview-avatar">
+                <ProfileImage image={profileImage} size={66} />
+              </div>
               <p className="vq-donation-preview-overline">
                 SUPPORT YOUR FAVORITE CREATOR
               </p>
-
               <h3>{displayName.trim() || "ชื่อครีเอเตอร์ของคุณ"}</h3>
-
               <p className="vq-donation-preview-welcome">
                 {welcomeMessage.trim() || "ข้อความต้อนรับจะแสดงตรงนี้"}
               </p>
-
               <div className="vq-donation-preview-form">
                 <label>
                   จำนวนเงินสนับสนุน
@@ -281,7 +431,6 @@ export default function DonationPage() {
                       : "—"}
                   </span>
                 </label>
-
                 <div className="vq-donation-preview-quick-amounts">
                   {[20, 50, 100, 500].map((amount) => (
                     <span
@@ -294,36 +443,31 @@ export default function DonationPage() {
                     </span>
                   ))}
                 </div>
-
                 {showMessage ? (
                   <div className="vq-donation-preview-message">
                     <span>ข้อความถึงครีเอเตอร์</span>
                     <div>พิมพ์ข้อความของคุณ...</div>
                   </div>
                 ) : null}
-
                 <button type="button" disabled>
                   สนับสนุนครีเอเตอร์
                 </button>
-
                 <p className="vq-donation-preview-disclaimer">
                   ปุ่มนี้เป็นเพียงตัวอย่าง ไม่ทำธุรกรรมจริง
                 </p>
               </div>
             </div>
-
             <div className="vq-donation-preview-footer">
               <span>POWERED BY VEQARI DONATE</span>
               <span>{donationUrl || "your-page"}</span>
             </div>
           </div>
-
           <div className="vq-donation-preview-note">
             <span>i</span>
             <p>
-              การเปลี่ยนแปลงทั้งหมดในหน้านี้อยู่ในหน่วยความจำของเบราว์เซอร์
-              เมื่อรีเฟรชหน้าจะกลับเป็นค่าเริ่มต้น
-              และยังไม่มีลิงก์สาธารณะหรือระบบรับเงินจริง
+              {isLoading
+                ? "กำลังโหลดการตั้งค่าที่บันทึกไว้..."
+                : "การตั้งค่าจะถูกบันทึกในบัญชีของคุณเมื่อกดปุ่มบันทึก ลิงก์สาธารณะและระบบรับเงินจริงยังไม่ได้เปิดใช้งาน"}
             </p>
           </div>
         </section>

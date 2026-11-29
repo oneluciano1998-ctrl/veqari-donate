@@ -10,6 +10,7 @@ export async function GET() {
     const plans = await prisma.plan.findMany({
       where: {
         isActive: true,
+        productType: "SUBSCRIPTION",
       },
       select: {
         id: true,
@@ -20,6 +21,9 @@ export async function GET() {
         currency: true,
         interval: true,
         features: true,
+        productType: true,
+        monthlyQuota: true,
+        durationMonths: true,
       },
       orderBy: [
         {

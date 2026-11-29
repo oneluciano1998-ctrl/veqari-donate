@@ -278,3 +278,7 @@
     animation-iteration-count: 1 !important;
   }
 }
+
+.vq-popup-orbit {
+  display: none;
+}

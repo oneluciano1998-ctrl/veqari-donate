@@ -1,8 +1,11 @@
 
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import "./settings.css";
+import "./settings-account-management.css";
+import LogoutButton from "../logout-button";
 
 type SettingsTab = "account" | "security" | "notifications" | "privacy";
 
@@ -144,10 +147,10 @@ export default function SettingsPage() {
                     สามารถดูข้อมูลบัญชีปัจจุบันได้จากหน้าโปรไฟล์ของฉัน
                   </span>
                 </div>
-                <a href="/dashboard/profile" className="vq-settings-secondary-link">
+                <Link href="/dashboard/profile" className="vq-settings-secondary-link">
                   ดูโปรไฟล์
                   <span>↗</span>
-                </a>
+                </Link>
               </div>
 
               <div className="vq-settings-field-list">
@@ -229,9 +232,9 @@ export default function SettingsPage() {
                     ตรวจสอบสถานะการยืนยันอีเมลได้จากหน้าโปรไฟล์
                   </p>
                 </div>
-                <a href="/dashboard/profile" className="vq-settings-secondary-link">
+                <Link href="/dashboard/profile" className="vq-settings-secondary-link">
                   ดูสถานะ <span>↗</span>
-                </a>
+                </Link>
               </div>
             </section>
           ) : null}
@@ -371,6 +374,28 @@ export default function SettingsPage() {
               </div>
             </section>
           ) : null}
+
+          <section className="vq-settings-section vq-settings-account-management">
+            <div className="vq-settings-section-heading">
+              <div>
+                <h2>การจัดการบัญชี</h2>
+                <p>จัดการการเข้าใช้งานบัญชี VEQARI Donate บนอุปกรณ์นี้</p>
+              </div>
+              <span className="vq-settings-section-icon" aria-hidden="true">↪</span>
+            </div>
+
+            <div className="vq-settings-security-card">
+              <span className="vq-settings-security-icon" aria-hidden="true">↪</span>
+              <div>
+                <strong>ออกจากระบบ</strong>
+                <p>
+                  ออกจากบัญชี VEQARI Donate บนอุปกรณ์นี้
+                  คุณจะต้องเข้าสู่ระบบอีกครั้งเมื่อต้องการใช้งาน
+                </p>
+              </div>
+              <LogoutButton />
+            </div>
+          </section>
 
           <div className="vq-settings-footer">
             <span>VEQARI DONATE V.1</span>
